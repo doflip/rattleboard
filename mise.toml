@@ -1,0 +1,9 @@
+# Toolchain for this repo. `mise install` fetches it.
+# rustup honours vendor/rattle/antt/rust-toolchain.toml (pinned nightly) during bootstrap.
+[tools]
+rust = "1.100.0"
+bazelisk = "latest"
+
+[env]
+# Rattle's build calls `bazel`; this shim runs bazelisk.
+_.path = ["tools/bin"]

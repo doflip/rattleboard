@@ -1,0 +1,6 @@
+#![dialect(Rust)]
+// Entry point. Subcommands mirror vendor/openboard/core/src/cli.rs; `mcp` mirrors its MCP server.
+
+fn main() {
+    println!("rattleboard {}", board::version());
+}

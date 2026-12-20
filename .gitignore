@@ -1,0 +1,5 @@
+/vendor/
+/bazel-*
+/user.bazelrc
+/build/
+*.sqlite*

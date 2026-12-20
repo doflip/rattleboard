@@ -1,0 +1,9 @@
+"""Rattleboard: OpenBoard's core, CLI and MCP server, rewritten in Rattle."""
+
+module(name = "rattleboard")
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = "vendor/rattle/rattle",  # .bazelrc has this path too.
+)
