@@ -1,0 +1,4 @@
+# Takes your local options for Rattle's folder (see vendor/rattle/rattle/README.md).
+try-import %workspace%/vendor/rattle/rattle/user.bazelrc
+# Your own machine-local overrides, not committed.
+try-import %workspace%/user.bazelrc

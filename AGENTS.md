@@ -1,0 +1,30 @@
+# Rattleboard
+
+OpenBoard's core, `openboard`-style CLI and MCP server, rewritten in Rattle for x86-64 Linux.
+No GUI: Rattle only targets Linux executables.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `core/` | `board` crate: model, store, history, claims, search |
+| `cli/` | `rattleboard` binary; `rattleboard mcp` is the stdio MCP server |
+| `vendor/openboard/` | Reference implementation (Rust). Read-only. |
+| `vendor/rattle/` | Compiler, std library, skills. Read-only. |
+| `docs/PORTING.md` | What is ported, what is replaced, what is dropped |
+
+`vendor/` is gitignored; `scripts/setup.sh` recreates it.
+
+## Before writing code
+
+- Rattle is not Rust, AnTT is not Lean. Read `.claude/skills/rattle/SKILL.md` before any `.rt`,
+  `specs/` or `proofs/` work, and `.claude/skills/antt/SKILL.md` before any `.antt`.
+- The compiler must exist at `vendor/rattle/rattle/build/rattle`. If it doesn't, do not start
+  `scripts/bootstrap.sh` yourself: it takes 4-6 hours and ~32 GiB; ask first.
+
+## Building
+
+- Fast loop, no proofs: `vendor/rattle/rattle/build/rattle build --unproved` (supports `--watch`).
+- Full: `bazel build //cli:rattleboard` (Bazelisk via mise). Crates start `proved = False`;
+  turn proofs on per crate as contracts land.
+- Data must stay compatible with OpenBoard's JSON export (format 10) so `import`/`export` round-trip.
