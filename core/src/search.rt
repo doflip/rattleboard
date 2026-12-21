@@ -1,0 +1,156 @@
+//! Search over every project: each word has to match somewhere, and tasks come best match first.
+
+use std::collections::BTreeMap;
+
+use crate::model::{Module, Project, TaskItem, TaskStatus};
+use crate::state::State;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchResults {
+    pub projects: Vec<Project>,
+    pub tasks: Vec<TaskItem>,
+    pub modules: Vec<Module>,
+}
+
+const MAX_OTHER_RESULTS: usize = 8;
+
+/// A project's own text, in lower case.
+struct ProjectText {
+    name: String,
+    key: String,
+}
+
+impl ProjectText {
+    fn has(&self, word: &str) -> bool {
+        self.name.contains(word) || self.key.contains(word)
+    }
+}
+
+/// A task's text, in lower case.
+struct TaskText {
+    id: String,
+    title: String,
+    notes: String,
+    labels: Vec<String>,
+    module: String,
+}
+
+pub fn search(state: &State, query: &str, limit: usize) -> SearchResults {
+    let mut results = SearchResults { projects: Vec::new(), tasks: Vec::new(), modules: Vec::new() };
+    let lower = query.to_lowercase();
+    let words: Vec<&str> = lower.split(|c: char| c.is_whitespace()).filter(|word| !word.is_empty()).collect();
+    if words.is_empty() {
+        return results;
+    }
+    let mut scored: Vec<(u64, TaskItem)> = Vec::new();
+    for project in state.projects_in_order(false) {
+        let text = ProjectText { name: project.name.to_lowercase(), key: project.key.to_lowercase() };
+        let notes = project.notes.to_lowercase();
+        let mut module_names: BTreeMap<String, String> = BTreeMap::new();
+        for module in state.modules_of(&project.id) {
+            let name = module.name.to_lowercase();
+            let about = format!("{name} {}", module.description.to_lowercase());
+            module_names.insert(module.id.clone(), name);
+            // A word may match only the project, but not every word.
+            if results.modules.len() < MAX_OTHER_RESULTS
+                && words.iter().any(|word| about.contains(*word))
+                && words.iter().all(|word| about.contains(*word) || text.has(word))
+            {
+                results.modules.push(module);
+            }
+        }
+        let mut label_names: BTreeMap<String, String> = BTreeMap::new();
+        for label in state.labels_of(&project.id) {
+            label_names.insert(label.id.clone(), label.name.to_lowercase());
+        }
+        for task in state.tasks_of(&project.id) {
+            let task_text = TaskText {
+                id: format!("{}-{}", text.key, task.number),
+                title: task.title.to_lowercase(),
+                notes: task.notes.to_lowercase(),
+                labels: task.label_ids.iter().filter_map(|id| label_names.get(id.as_str()).cloned()).collect(),
+                module: match &task.module_id {
+                    Some(id) => module_names.get(id.as_str()).cloned().unwrap_or_default(),
+                    None => String::new(),
+                },
+            };
+            if let Some(score) = score(&task_text, &text, &words) {
+                scored.push((score + if task.status == TaskStatus::Done { 0 } else { 5 }, task));
+            }
+        }
+        if results.projects.len() < MAX_OTHER_RESULTS
+            && words.iter().all(|word| text.has(word) || notes.contains(*word))
+        {
+            results.projects.push(project);
+        }
+    }
+    scored.sort_by(|(a_score, a), (b_score, b)| {
+        (*b_score, b.created_at, b.number).cmp(&(*a_score, a.created_at, a.number))
+    });
+    results.tasks = scored.into_iter().take(limit).map(|(_, task)| task).collect();
+    results
+}
+
+/// How well the task matches, or `None` when a word matches nothing or only the project matches.
+fn score(task: &TaskText, project: &ProjectText, words: &[&str]) -> Option<u64> {
+    let mut total = 0;
+    let mut hits_task = false;
+    for word in words {
+        let word: &str = *word;
+        let hit = if task.id.as_str() == word {
+            100
+        } else if task.id.starts_with(word) && word.contains('-') {
+            80
+        } else if task.title.starts_with(word) {
+            40
+        } else if task.title.split(|c: char| !c.is_alphanumeric()).any(|part| part.starts_with(word)) {
+            30
+        } else if task.title.contains(word) {
+            20
+        } else if task.labels.iter().any(|label| label.contains(word)) {
+            12
+        } else if task.module.contains(word) {
+            10
+        } else if task.notes.contains(word) {
+            6
+        } else if project.has(word) {
+            1
+        } else {
+            return None;
+        };
+        hits_task = hits_task || hit > 1;
+        total += hit;
+    }
+    if hits_task { Some(total) } else { None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::edit::Tx;
+
+    #[test]
+    fn better_matches_come_first() {
+        let mut state = State::new("aaaaaaaaaaaaaaaa".to_string());
+        let mut tx = Tx::new(&mut state, "cli", 1_000);
+        let project = tx.create_project("Web Shop", "WEB").unwrap();
+        let lane = tx.state.lanes_of(&project.id)[1].id.clone();
+        for title in ["Fix the header", "Header colors", "Footer", "Subheader"] {
+            tx.now += 1;
+            tx.create_task(&lane, title, false).unwrap();
+        }
+        let titles = |query: &str, limit: usize| {
+            let found = search(tx.state, query, limit).tasks;
+            found.iter().map(|task| task.title.clone()).collect::<Vec<String>>().join(", ")
+        };
+        assert_eq!(titles("HEADER", 9), "Header colors, Fix the header, Subheader");
+        assert_eq!(titles("header", 1), "Header colors");
+        assert_eq!(titles("shop header fix", 9), "Fix the header");
+        assert_eq!(titles("web-3", 9), "Footer");
+        assert_eq!(titles("header missing", 9), "");
+        // The project's name alone finds the project, not everything in it.
+        assert_eq!(titles("shop", 9), "");
+        assert_eq!(search(tx.state, "shop", 9).projects.len(), 1);
+        assert_eq!(titles("  ", 9), "");
+    }
+}

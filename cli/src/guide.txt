@@ -1,0 +1,88 @@
+# Working with Rattleboard tasks
+
+Rattleboard is a local project manager for the command line. Agents and people share one board, and
+each change to a task is kept in its history.
+
+## Names
+
+- Projects have a key: `WEB`. Use it wherever a project is asked for (the name works too).
+- Tasks have an id: `WEB-12` (project key, dash, number).
+- Status is a lane. Use the lane name ("In Progress", "Review") or a status word:
+  `backlog`, `todo`, `doing`, `done`. A project may have several lanes of one status.
+- Labels and modules are named per project. Unknown names are refused with the list of real ones.
+- Priority: `none`, `low`, `medium`, `high`, `urgent`. Type: `task`, `bug`, `feature`, `improvement`.
+- Due dates are `YYYY-MM-DD`.
+
+## Command
+
+Every command but `help` and `version` prints JSON. Errors go to stderr with exit code 1 and say what to fix.
+
+```
+rattleboard projects                                  projects, keys, lanes, labels, modules
+rattleboard tasks WEB [--status doing] [--label Bug] [--module Launch] [--blocked] [--all] [--archived]
+              [--agent claude] [--session working]
+                                                      open tasks in board order (--blocked shows only
+                                                      blocked ones, --all adds done, --archived lists the
+                                                      archived ones instead)
+rattleboard next [WEB] [--label Bug] [--module Launch]
+                                                      top open To Do task by priority, due date, and position
+rattleboard show WEB-12                               one task with notes, links and history
+rattleboard search "header bug" [--limit 20]          search every project
+rattleboard add WEB "Title" [--notes …] [--status todo] [--priority high] [--type bug]
+              [--due 2026-12-01] [--label Bug] [--label Design] [--module Launch] [--top]
+rattleboard edit WEB-12 [--title …] [--notes …] [--append-notes …] [--status doing]
+              [--priority …] [--type …] [--due 2026-12-01 | --no-due]
+              [--label …]… [--add-label …] [--remove-label …] [--module … | --no-module]
+              [--agent-session blocked | working --agent claude --claim KEY]
+rattleboard move WEB-12 "In Progress"                 same as edit --status
+rattleboard done WEB-12                               move to the Done lane
+rattleboard claim WEB-12 --agent claude [--claim KEY] [--force]
+                                                      take it before you start: moves it to In Progress;
+                                                      prints the claim KEY, yours alone
+rattleboard release WEB-12 [--agent claude --claim KEY]
+                                                      hand it back unfinished, for another agent
+rattleboard archive WEB-12                            hide it from the board; kept, with its history
+rattleboard restore WEB-12                            bring an archived task back to its lane
+rattleboard history WEB-12 [--actor codex]            the task's history
+rattleboard link WEB-12 blocks WEB-15                 link tasks (`blocks`, `relates`) or add `evidence` (<url-or-path>)
+rattleboard unlink WEB-12 <link-id>                   remove a link by its id from `show`
+rattleboard delete WEB-12 --yes                       delete for good (no undo); prefer archive
+rattleboard project-add "Mobile App" [--key APP] [--icon …] [--color teal]
+rattleboard project-edit WEB [--name …] [--key …] [--icon …] [--color …] [--notes …]
+rattleboard lane-add WEB Review --status doing [--index N]
+                                                      a board lane (todo, doing, done); N counts from
+                                                      0 after the backlog
+rattleboard lane-edit WEB Review [--name …] [--status …] [--index N]
+rattleboard label-add WEB "Perf" [--color orange]
+rattleboard label-edit WEB Bug [--name …] [--color …]
+rattleboard module-add WEB "Checkout" [--description …]
+rattleboard module-edit WEB Launch [--name …] [--description …]
+rattleboard export [FILE] [--project WEB]             all data, or one project, as an OpenBoard export file
+                                                      (printed when there is no FILE)
+rattleboard import FILE [--replace --yes]             add the items of an OpenBoard or Rattleboard export file
+                                                      (same ids are overwritten); --replace deletes
+                                                      everything first
+rattleboard batch < CALLS                             many calls, one transaction: JSON lines like
+                                                      {"tool": "update_task", "args": {"id": "WEB-12", …}};
+                                                      "$1.id" is the id in call 1's answer; the first failure
+                                                      saves nothing (no delete, export, or import)
+rattleboard version
+```
+
+`--label` repeats; on `edit` it replaces all labels, while `--add-label` and `--remove-label`
+change some. `--append-notes` adds a paragraph to the notes; prefer it to rewriting `--notes`.
+Each change records an actor in the history: set `RATTLEBOARD_ACTOR` (defaults to `cli`).
+
+## Claiming work
+
+When more than one agent works on a board, claim a task before you start. The answer has a `claim` key,
+given only to you: keep it for as long as you hold the task. If another agent or session holds the
+task, the claim is refused: pick another one. Set `--agent-session blocked` when you're stuck and keep
+the task. Moving it to `done` ends the claim; `release` hands it back unfinished. `--force` takes over a
+task that another session left behind; use it only when the user asks.
+
+## Where the data is
+
+`~/.local/share/Rattleboard/Rattleboard.jsonl` (under `$XDG_DATA_HOME` if that is set). Pass
+`--store <path>` or set `RATTLEBOARD_STORE` to use another file. `project-add` and `import` make the file
+if there is none.

@@ -1,6 +1,117 @@
 #![dialect(Rust)]
-// Entry point. Subcommands mirror vendor/openboard/core/src/cli.rs; `mcp` mirrors its MCP server.
+//! The `rattleboard` command: read and change a board from a shell or an agent. Port of OpenBoard's
+//! `cli.rs`; what each command does is in `board::tools`.
 
-fn main() {
-    println!("rattleboard {}", board::version());
+use std::io::{BufRead, ErrorKind, Write};
+use std::path::Path;
+
+use board::json::Value;
+use board::store::Store;
+use board::tools;
+
+use crate::command::{Command, parse_command};
+
+mod command;
+
+const GUIDE: &str = include_str!("guide.txt");
+
+fn main() -> u8 {
+    let answer = match std::env::try_args() {
+        Ok(args) => run(&mut args.skip(1).collect()),
+        Err(_) => Err("The arguments have to be UTF-8 text.".to_string()),
+    };
+    match answer.and_then(|answer| print(&answer)) {
+        Ok(()) => 0,
+        Err(message) => {
+            let _ = writeln!(std::io::stderr(), "rattleboard: {message}");
+            1
+        }
+    }
+}
+
+fn print(answer: &str) -> Result<(), String> {
+    let mut stdout = std::io::stdout();
+    match writeln!(stdout, "{answer}").and_then(|_| stdout.flush()) {
+        // Whoever reads it may stop early, as `head` does.
+        Err(error) if error.kind() != ErrorKind::BrokenPipe => {
+            Err(format!("The command ran, but its answer couldn't be written: {error}."))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Runs one command line and gives what it prints.
+fn run(args: &mut Vec<String>) -> Result<String, String> {
+    let store_path = match take_store_option(args)? {
+        Some(path) => path,
+        None => variable("RATTLEBOARD_STORE").unwrap_or_else(|| default_store()),
+    };
+    let command = parse_command(args).map_err(|error| error.to_string())?;
+    let answer = match command {
+        Command::Help => return Ok(GUIDE.trim_end().to_string()),
+        Command::Version => return Ok(format!("rattleboard {}", board::version())),
+        Command::Tool(tool, options) => {
+            let may_create = tool == "create_project" || tool == "import_data";
+            tools::call(&mut open(&store_path, may_create)?, tool, &options)
+        }
+        Command::Batch => {
+            let calls = read_calls()?;
+            tools::run_batch(&mut open(&store_path, false)?, &calls).map(|answers| {
+                Value::Object(vec![
+                    ("answers".to_string(), Value::Array(answers.clone())),
+                    ("calls".to_string(), Value::Int(answers.len() as i64)),
+                ])
+            })
+        }
+    };
+    answer.map(|value| value.pretty()).map_err(|error| error.to_string())
+}
+
+/// Only the commands a new board starts with make the file: for any other, a missing one is most
+/// likely a typo.
+fn open(path: &str, may_create: bool) -> Result<Store, String> {
+    if !may_create && !Path::new(path).exists() {
+        return Err(format!(
+            "No Rattleboard data at {path}. Start with `rattleboard project-add <NAME>`, or pass --store <path>."
+        ));
+    }
+    let mut store = Store::open(path).map_err(|error| error.to_string())?;
+    store.set_actor(&variable("RATTLEBOARD_ACTOR").unwrap_or_else(|| "cli".to_string()));
+    Ok(store)
+}
+
+/// Tool calls on stdin, one JSON object per line.
+fn read_calls() -> Result<Vec<Value>, String> {
+    let mut calls = Vec::new();
+    for (index, line) in std::io::stdin().lock().lines().enumerate() {
+        let line = line.map_err(|error| format!("Couldn't read the calls from stdin: {error}."))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let call = Value::parse(&line)
+            .map_err(|problem| format!("Line {} isn't JSON ({problem}). Nothing was saved.", index + 1))?;
+        calls.push(call);
+    }
+    Ok(calls)
+}
+
+fn take_store_option(args: &mut Vec<String>) -> Result<Option<String>, String> {
+    let Some(index) = args.iter().position(|arg| arg.as_str() == "--store") else { return Ok(None) };
+    if index + 1 >= args.len() {
+        return Err("--store needs a path.".to_string());
+    }
+    args.remove(index);
+    Ok(Some(args.remove(index)))
+}
+
+fn variable(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.trim().is_empty())
+}
+
+fn default_store() -> String {
+    let folder = match variable("XDG_DATA_HOME").filter(|path| path.starts_with('/')) {
+        Some(folder) => folder,
+        None => format!("{}/.local/share", variable("HOME").unwrap_or_default()),
+    };
+    format!("{folder}/Rattleboard/Rattleboard.jsonl")
 }
