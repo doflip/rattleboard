@@ -1,0 +1,259 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Lists ⦃this_target : ThisTarget⦄ where
+
+use Rattle.json.crate.needs as needs
+from Rattle.json.crate.proofs.Gives use failed, gave
+from Rattle.json.crate.proofs.Items use
+    after-field, after-item, at-colon, fields-back, fields-pushed, fields-stop, first-fields, first-items, gap,
+    gap-space, items-back, items-pushed, items-stop
+use Rattle.json.specs as specs
+from Rattle.json.specs.Loops use FieldNext, ItemNext
+from Rattle.json.specs.Reading use Gives, Stops, skip_space
+from Rattle.json.specs.Written use colon, deeper, fields_from, items_from, quoted, written
+use Rattle.json.types as types
+from Rattle.json.types use
+    Value, Value-list-back, Value-list-view, Value-Object-pair-list-back, Value-Object-pair-list-view
+from RattleGenerated.Prelude use
+    Err, List, None, Ok, Option, Result, Some, [], drop, eqb, false, inl, inr, length, refl, true, ℕ, ⊤, ◌++◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌⊎◌
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub reader-array-returns-in-Some-clause-reads {𝓁} : needs.reader-array-returns-in-Some-clause-reads-goal {𝓁}
+reader-array-returns-in-Some-clause-reads known layout all tail fits text-is =
+    let at-start = first-items layout known.args.room all tail known.args.text.now known.skip_space.result.now fits text-is
+          known.skip_space.ensures.value in
+    let closed : known.skip_space.result.now ≡ 93 ∷ known.in-Some.field-0.now
+          = rw known.in-Some.is at known.eat.ensures.value in
+    elim at-start [
+      | inl (none, start) ↦ (known.new-items.ensures.value ∙ sym (ap types.Value-list-view none), ap (drop 1) (sym closed ∙ start))
+      | inr (not, _) ↦ absurd (not _ closed)
+    ]
+
+pub reader-array-items-init {𝓁} : needs.reader-array-items-init-goal {𝓁}
+reader-array-items-init known  =
+    (subst (λ it. specs.AllFit known.args.room (types.Value-list-back it)) (sym known.new-items.ensures.value) tt,
+     λ layout all tail fits text-is.
+      let at-start = first-items layout known.args.room all tail known.args.text.now known.skip_space.result.now fits text-is
+            known.skip_space.ensures.value in
+      elim at-start [
+        | inl (_, start) ↦ absurd (rw known.in-None.is at known.eat.ensures.value _ start)
+        | inr (_, next) ↦ subst (λ it. ItemNext layout known.args.room it known.args.text.now all tail)
+            (sym known.new-items.ensures.value) next
+      ])
+
+pub reader-array-returns-in-Some-2-clause-reads {𝓁} : needs.reader-array-returns-in-Some-2-clause-reads-goal {𝓁}
+reader-array-returns-in-Some-2-clause-reads known layout all tail fits text-is =
+    let (space, item, left, is-space, fit, others, all-is, rest-is) = known.items.invariant.1 layout all tail fits text-is in
+    let read = known.value-item.ensures.reads (deeper layout) space item (items_from layout false left ++ tail) fit is-space
+          (items-stop layout left tail)
+          (rest-is ∙ append_assoc (space ++ written (deeper layout) item) (items_from layout false left) tail) in
+    let got = gave known.in_ok-item.is read in
+    let next = after-item layout known.args.room known.items.items item left all tail
+          known.in_ok-item.field-0.1.now known.skip_space-after.result.now others all-is got.1
+          known.skip_space-after.ensures.value in
+    let pushed : known.borrow-push.new ≡ known.items.items ++ [ item ]
+          = known.push.ensures.value ∙ ap (λ it. known.items.items ++ [ it ]) got.0 in
+    let closed : known.skip_space-after.result.now ≡ 93 ∷ known.in-Some-eat.field-0.now
+          = rw known.in-Some-eat.is at known.eat-2.ensures.value in
+    elim next [
+      | inl (whole, at-end) ↦ (pushed ∙ sym whole, ap (drop 1) (sym closed ∙ at-end))
+      | inr (_, more, _) ↦ absurd (cc only (closed, more))
+    ]
+
+pub reader-array-returns-in-Some-2-clause-fits {𝓁} : needs.reader-array-returns-in-Some-2-clause-fits-goal {𝓁}
+reader-array-returns-in-Some-2-clause-fits known  =
+    subst (λ it. specs.AllFit known.args.room (Value-list-back it)) (sym known.push.ensures.value)
+      (items-pushed known.args.room known.items.items known.in_ok-item.field-0.0 known.items.invariant.0
+        (rw known.in_ok-item.is at known.value-item.ensures.fits))
+
+pub reader-array-returns-in-None-clause-reads {𝓁} : needs.reader-array-returns-in-None-clause-reads-goal {𝓁}
+reader-array-returns-in-None-clause-reads known layout all tail fits text-is =
+    let (space, item, left, is-space, fit, others, all-is, rest-is) = known.items.invariant.1 layout all tail fits text-is in
+    let read = known.value-item.ensures.reads (deeper layout) space item (items_from layout false left ++ tail) fit is-space
+          (items-stop layout left tail)
+          (rest-is ∙ append_assoc (space ++ written (deeper layout) item) (items_from layout false left) tail) in
+    let got = gave known.in_ok-item.is read in
+    let next = after-item layout known.args.room known.items.items item left all tail
+          known.in_ok-item.field-0.1.now known.skip_space-after.result.now others all-is got.1
+          known.skip_space-after.ensures.value in
+    elim next [
+      | inl (_, at-end) ↦ absurd (rw known.in-None-eat.is at known.eat-2.ensures.value _ at-end)
+      | inr (_, more, _) ↦ absurd (rw known.in-None-eat-2.is at known.eat-3.ensures.value _ more)
+    ]
+
+pub reader-array-items-preserved {𝓁} : needs.reader-array-items-preserved-goal {𝓁}
+reader-array-items-preserved known  =
+    (subst (λ it. specs.AllFit known.args.room (Value-list-back it)) (sym known.push.ensures.value)
+      (items-pushed known.args.room known.items.items known.in_ok-item.field-0.0 known.items.invariant.0
+        (rw known.in_ok-item.is at known.value-item.ensures.fits)),
+     λ layout all tail fits text-is.
+      let (space, item, left, is-space, fit, others, all-is, rest-is) = known.items.invariant.1 layout all tail fits text-is in
+      let read = known.value-item.ensures.reads (deeper layout) space item (items_from layout false left ++ tail) fit is-space
+            (items-stop layout left tail)
+            (rest-is ∙ append_assoc (space ++ written (deeper layout) item) (items_from layout false left) tail) in
+      let got = gave known.in_ok-item.is read in
+      let next = after-item layout known.args.room known.items.items item left all tail
+            known.in_ok-item.field-0.1.now known.skip_space-after.result.now others all-is got.1
+            known.skip_space-after.ensures.value in
+      let pushed : known.borrow-push.new ≡ known.items.items ++ [ item ]
+            = known.push.ensures.value ∙ ap (λ it. known.items.items ++ [ it ]) got.0 in
+    let comma : known.skip_space-after.result.now ≡ 44 ∷ known.in-Some-eat-2.field-0.now
+            = rw known.in-Some-eat-2.is at known.eat-3.ensures.value in
+      elim next [
+        | inl (_, at-end) ↦ absurd (rw known.in-None-eat.is at known.eat-2.ensures.value _ at-end)
+        | inr (rest, more, goes-on) ↦
+            subst (λ it. ItemNext layout known.args.room it known.in-Some-eat-2.field-0.now all tail) (sym pushed)
+              (subst (λ it. ItemNext layout known.args.room (known.items.items ++ [ item ]) it all tail)
+                (ap (drop 1) (sym more ∙ comma)) goes-on)
+      ])
+
+pub reader-array-returns-in_err-item-clause-reads {𝓁} : needs.reader-array-returns-in_err-item-clause-reads-goal {𝓁}
+reader-array-returns-in_err-item-clause-reads known layout all tail fits text-is =
+    let (space, item, left, is-space, fit, others, all-is, rest-is) = known.items.invariant.1 layout all tail fits text-is in
+    let read = known.value-item.ensures.reads (deeper layout) space item (items_from layout false left ++ tail) fit is-space
+          (items-stop layout left tail)
+          (rest-is ∙ append_assoc (space ++ written (deeper layout) item) (items_from layout false left) tail) in
+    absurd (failed known.in_err-item.is read)
+
+pub reader-object-returns-in-Some-clause-reads {𝓁} : needs.reader-object-returns-in-Some-clause-reads-goal {𝓁}
+reader-object-returns-in-Some-clause-reads known layout all tail fits text-is =
+    let at-start = first-fields layout known.args.room all tail known.args.text.now known.skip_space.result.now fits text-is
+          known.skip_space.ensures.value in
+    let closed : known.skip_space.result.now ≡ 125 ∷ known.in-Some.field-0.now
+          = rw known.in-Some.is at known.eat.ensures.value in
+    elim at-start [
+      | inl (none, start) ↦ (known.new-fields.ensures.value ∙ sym (ap types.Value-Object-pair-list-view none), ap (drop 1) (sym closed ∙ start))
+      | inr (not, _) ↦ absurd (not _ closed)
+    ]
+
+pub reader-object-fields-init {𝓁} : needs.reader-object-fields-init-goal {𝓁}
+reader-object-fields-init known  =
+    (subst (λ it. specs.FieldsFit known.args.room (types.Value-Object-pair-list-back it)) (sym known.new-fields.ensures.value) tt,
+     λ layout all tail fits text-is.
+      let at-start = first-fields layout known.args.room all tail known.args.text.now known.skip_space.result.now fits text-is
+            known.skip_space.ensures.value in
+      elim at-start [
+        | inl (_, start) ↦ absurd (rw known.in-None.is at known.eat.ensures.value _ start)
+        | inr (_, next) ↦ subst (λ it. FieldNext layout known.args.room it known.args.text.now all tail)
+            (sym known.new-fields.ensures.value) next
+      ])
+
+pub reader-object-returns-in-Some-2-clause-reads {𝓁} : needs.reader-object-returns-in-Some-2-clause-reads-goal {𝓁}
+reader-object-returns-in-Some-2-clause-reads known layout all tail fits text-is =
+    let (space, name, item, left, is-space, valid, fit, others, all-is, rest-is) =
+          known.fields.invariant.1 layout all tail fits text-is in
+    let name-read = known.field_name-name.ensures.reads space name
+          (gap layout ++ written (deeper layout) item ++ (fields_from layout false left ++ tail)) is-space valid
+          (at-colon layout _ space (quoted name) (written (deeper layout) item) (fields_from layout false left) tail rest-is) in
+    let named = gave known.in_ok-name.is name-read in
+    let read = known.value-item.ensures.reads (deeper layout) (gap layout) item (fields_from layout false left ++ tail) fit
+          (gap-space layout) (fields-stop layout left tail) named.1 in
+    let got = gave known.in_ok-item.is read in
+    let next = after-field layout known.args.room known.fields.fields (name, item) left all tail
+          known.in_ok-item.field-0.1.now known.skip_space-after.result.now others all-is got.1
+          known.skip_space-after.ensures.value in
+    let pushed : known.borrow-push.new ≡ known.fields.fields ++ [ (name, item) ]
+          = known.push.ensures.value ∙ ap (λ it. known.fields.fields ++ [ it ]) (ap (λ it. (it, known.in_ok-item.field-0.0)) named.0 ∙ ap (λ it. (name, it)) got.0) in
+    let closed : known.skip_space-after.result.now ≡ 125 ∷ known.in-Some-eat.field-0.now
+          = rw known.in-Some-eat.is at known.eat-2.ensures.value in
+    elim next [
+      | inl (whole, at-end) ↦ (pushed ∙ sym whole, ap (drop 1) (sym closed ∙ at-end))
+      | inr (_, more, _) ↦ absurd (cc only (closed, more))
+    ]
+
+pub reader-object-returns-in-Some-2-clause-fits {𝓁} : needs.reader-object-returns-in-Some-2-clause-fits-goal {𝓁}
+reader-object-returns-in-Some-2-clause-fits known  =
+    subst (λ it. specs.FieldsFit known.args.room (Value-Object-pair-list-back it)) (sym known.push.ensures.value)
+      (fields-pushed known.args.room known.fields.fields known.in_ok-name.field-0.0 known.in_ok-item.field-0.0
+        known.fields.invariant.0 (rw known.in_ok-name.is at known.field_name-name.ensures.fits)
+        (rw known.in_ok-item.is at known.value-item.ensures.fits))
+
+pub reader-object-returns-in-None-clause-reads {𝓁} : needs.reader-object-returns-in-None-clause-reads-goal {𝓁}
+reader-object-returns-in-None-clause-reads known layout all tail fits text-is =
+    let (space, name, item, left, is-space, valid, fit, others, all-is, rest-is) =
+          known.fields.invariant.1 layout all tail fits text-is in
+    let name-read = known.field_name-name.ensures.reads space name
+          (gap layout ++ written (deeper layout) item ++ (fields_from layout false left ++ tail)) is-space valid
+          (at-colon layout _ space (quoted name) (written (deeper layout) item) (fields_from layout false left) tail rest-is) in
+    let named = gave known.in_ok-name.is name-read in
+    let read = known.value-item.ensures.reads (deeper layout) (gap layout) item (fields_from layout false left ++ tail) fit
+          (gap-space layout) (fields-stop layout left tail) named.1 in
+    let got = gave known.in_ok-item.is read in
+    let next = after-field layout known.args.room known.fields.fields (name, item) left all tail
+          known.in_ok-item.field-0.1.now known.skip_space-after.result.now others all-is got.1
+          known.skip_space-after.ensures.value in
+    elim next [
+      | inl (_, at-end) ↦ absurd (rw known.in-None-eat.is at known.eat-2.ensures.value _ at-end)
+      | inr (_, more, _) ↦ absurd (rw known.in-None-eat-2.is at known.eat-3.ensures.value _ more)
+    ]
+
+pub reader-object-fields-preserved {𝓁} : needs.reader-object-fields-preserved-goal {𝓁}
+reader-object-fields-preserved known  =
+    (subst (λ it. specs.FieldsFit known.args.room (Value-Object-pair-list-back it)) (sym known.push.ensures.value)
+      (fields-pushed known.args.room known.fields.fields known.in_ok-name.field-0.0 known.in_ok-item.field-0.0
+        known.fields.invariant.0 (rw known.in_ok-name.is at known.field_name-name.ensures.fits)
+        (rw known.in_ok-item.is at known.value-item.ensures.fits)),
+     λ layout all tail fits text-is.
+      let (space, name, item, left, is-space, valid, fit, others, all-is, rest-is) =
+            known.fields.invariant.1 layout all tail fits text-is in
+      let name-read = known.field_name-name.ensures.reads space name
+            (gap layout ++ written (deeper layout) item ++ (fields_from layout false left ++ tail)) is-space valid
+            (at-colon layout _ space (quoted name) (written (deeper layout) item) (fields_from layout false left) tail rest-is) in
+      let named = gave known.in_ok-name.is name-read in
+      let read = known.value-item.ensures.reads (deeper layout) (gap layout) item (fields_from layout false left ++ tail) fit
+            (gap-space layout) (fields-stop layout left tail) named.1 in
+      let got = gave known.in_ok-item.is read in
+      let next = after-field layout known.args.room known.fields.fields (name, item) left all tail
+            known.in_ok-item.field-0.1.now known.skip_space-after.result.now others all-is got.1
+            known.skip_space-after.ensures.value in
+      let pushed : known.borrow-push.new ≡ known.fields.fields ++ [ (name, item) ]
+            = known.push.ensures.value ∙ ap (λ it. known.fields.fields ++ [ it ]) (ap (λ it. (it, known.in_ok-item.field-0.0)) named.0 ∙ ap (λ it. (name, it)) got.0) in
+    let comma : known.skip_space-after.result.now ≡ 44 ∷ known.in-Some-eat-2.field-0.now
+            = rw known.in-Some-eat-2.is at known.eat-3.ensures.value in
+      elim next [
+        | inl (_, at-end) ↦ absurd (rw known.in-None-eat.is at known.eat-2.ensures.value _ at-end)
+        | inr (rest, more, goes-on) ↦
+            subst (λ it. FieldNext layout known.args.room it known.in-Some-eat-2.field-0.now all tail) (sym pushed)
+              (subst (λ it. FieldNext layout known.args.room (known.fields.fields ++ [ (name, item) ]) it all tail)
+                (ap (drop 1) (sym more ∙ comma)) goes-on)
+      ])
+
+pub reader-object-returns-in_err-name-clause-reads {𝓁} : needs.reader-object-returns-in_err-name-clause-reads-goal {𝓁}
+reader-object-returns-in_err-name-clause-reads known layout all tail fits text-is =
+    let (space, name, item, left, is-space, valid, fit, others, all-is, rest-is) =
+          known.fields.invariant.1 layout all tail fits text-is in
+    let name-read = known.field_name-name.ensures.reads space name
+          (gap layout ++ written (deeper layout) item ++ (fields_from layout false left ++ tail)) is-space valid
+          (at-colon layout _ space (quoted name) (written (deeper layout) item) (fields_from layout false left) tail rest-is) in
+    absurd (failed known.in_err-name.is name-read)
+
+pub reader-object-returns-in_err-item-clause-reads {𝓁} : needs.reader-object-returns-in_err-item-clause-reads-goal {𝓁}
+reader-object-returns-in_err-item-clause-reads known layout all tail fits text-is =
+    let (space, name, item, left, is-space, valid, fit, others, all-is, rest-is) =
+          known.fields.invariant.1 layout all tail fits text-is in
+    let name-read = known.field_name-name.ensures.reads space name
+          (gap layout ++ written (deeper layout) item ++ (fields_from layout false left ++ tail)) is-space valid
+          (at-colon layout _ space (quoted name) (written (deeper layout) item) (fields_from layout false left) tail rest-is) in
+    let named = gave known.in_ok-name.is name-read in
+    let read = known.value-item.ensures.reads (deeper layout) (gap layout) item (fields_from layout false left ++ tail) fit
+          (gap-space layout) (fields-stop layout left tail) named.1 in
+    absurd (failed known.in_err-item.is read)
+
+-- ---- A whole text
+
+pub impl-Value-parse-returns-clause-reads {𝓁} : needs.impl-Value-parse-returns-clause-reads-goal {𝓁}
+impl-Value-parse-returns-clause-reads known layout written fits text-is =
+    let read = known.value.ensures.reads layout [] written [] fits tt tt
+          (known.as_bytes-bytes.ensures.same ∙ text-is ∙ sym (append-nil (specs.written layout written))) in
+    elim known.match-value.branch [
+      | inl way ↦
+          let got = gave way.in-Ok.is read in
+          let ended : way.skip_space-rest.result.now ≡ []
+                = way.skip_space-rest.ensures.value ∙ ap skip_space got.1 in
+          elim way.if-is_empty.branch [
+            | inl empty ↦ way.value-2-is ∙ empty.value-is ∙ ap Ok got.0
+            | inr not ↦ absurd (cc only (not.if-is_empty.is, way.is_empty.ensures.value,
+                ap (λ (it : List ℕ). eqb (length it) 0) ended))
+          ]
+      | inr way ↦ absurd (failed way.in-Err.is read)
+    ]

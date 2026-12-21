@@ -1,0 +1,160 @@
+-- Where the reader stops in a number.
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Numbers.Decimal use is_numeral
+from Rattle.core.specs.Numbers.Decimal use AreDigits, digits_within, of_integer, of_natural
+from Rattle.core.specs.Lemmas.Text.Utf8 use encode_ascii, utf8_before, utf8_empty
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.json.specs.Reading use Stops, is_digit, is_e, is_end, is_whole, next, run
+from Rattle.json.types use
+    Exponent, Fraction, Minus, Point, Power, Sign, Start, Whole, Zero, reader-Stage
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, inl, inr, drop, eqb, false, leb, length, ltb, pos, refl, take, true, ℕ, ℤ,
+    ◌%◌, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use negsuc
+from native.List use lengths, take-append-drop
+from std.List use append_cancel_right
+from std.Path use ap, sym, ◌∙◌
+
+abbrev pub spot : reader-Stage → List ℕ → reader-Stage × List ℕ
+spot stage rest = (stage, rest)
+
+pub run-append : (stage after : reader-Stage) (front back : List ℕ) → run stage front ≡ (after, [])
+    → run stage (front ++ back) ≡ run after back
+run-append stage after [] back ran = ap (λ (it : reader-Stage × List ℕ). run it.0 back) ran
+run-append stage after (byte ∷ front) back ran = go (λ on. run-append on after front back) (next stage byte) refl
+  where
+    go : ((on : reader-Stage) → run on front ≡ (after, []) → run on (front ++ back) ≡ run after back)
+        → (found : Option reader-Stage) → next stage byte ≡ found
+        → run stage (byte ∷ front ++ back) ≡ run after back
+    go _ None is = absurd (cc only (ran, is))
+    go later (Some on) is = rw is (later on (rw is at ran))
+
+pub ends-there : (stage : reader-Stage) (byte : ℕ) → is_end stage ≡ true
+    → (is_digit byte ≡ false) × (is_e byte ≡ false) × (eqb byte 46 ≡ false)
+    → next stage byte ≡ None
+ends-there Zero byte _ (_, e, point) = rw (point, e) refl
+ends-there Whole byte _ (digit, e, point) = rw (digit, point, e) refl
+ends-there Fraction byte _ (digit, e, _) = rw (digit, e) refl
+ends-there Power byte _ (digit, _, _) = rw digit refl
+ends-there Start _ ends _ = absurd cc
+ends-there Minus _ ends _ = absurd cc
+ends-there Point _ ends _ = absurd cc
+ends-there Exponent _ ends _ = absurd cc
+ends-there Sign _ ends _ = absurd cc
+
+pub run-stops : (stage : reader-Stage) (tail : List ℕ) → is_end stage ≡ true → Stops tail
+    → run stage tail ≡ (stage, tail)
+run-stops _ [] _ _ = refl
+run-stops stage (byte ∷ rest) ends stops = rw (ends-there stage byte ends stops) refl
+
+pub run-to : (stage after : reader-Stage) (front tail : List ℕ) → run stage front ≡ (after, [])
+    → is_end after ≡ true → Stops tail
+    → run stage (front ++ tail) ≡ (after, tail)
+run-to stage after front tail ran ends stops = run-append stage after front tail ran ∙ run-stops after tail ends stops
+
+run-shorter : (stage : reader-Stage) (text : List ℕ) → length (run stage text).1 ≤ length text
+run-shorter _ [] = omega
+run-shorter stage (byte ∷ rest) = go (λ on. run-shorter on rest) (next stage byte) refl
+  where
+    go : ((on : reader-Stage) → length (run on rest).1 ≤ length rest) → (found : Option reader-Stage) → next stage byte ≡ found
+        → length (run stage (byte ∷ rest)).1 ≤ length (byte ∷ rest)
+    go _ None is = rw is omega
+    go later (Some on) is = rw is (omega (later on))
+
+-- The part that was read is a number by itself.
+pub run-front : (stage after : reader-Stage) (text : List ℕ) (len : ℕ) → len ≤ length text
+    → run stage text ≡ (after, drop len text)
+    → run stage (take len text) ≡ (after, [])
+run-front stage after [] zero _ ran = ran
+run-front stage after [] (suc len) within _ = absurd omega
+run-front stage after (byte ∷ rest) zero _ ran = go (next stage byte) refl
+  where
+    go : (found : Option reader-Stage) → next stage byte ≡ found → spot stage [] ≡ (after, [])
+    go None is = let stopped : spot stage (byte ∷ rest) ≡ (after, byte ∷ rest) = rw is at ran in
+        ap (λ (it : reader-Stage × List ℕ). (it.0, [])) stopped
+    go (Some on) is = let went : run on rest ≡ (after, byte ∷ rest) = rw is at ran in
+        absurd (omega (run-shorter on rest, ap (λ (it : reader-Stage × List ℕ). length it.1) went))
+run-front stage after (byte ∷ rest) (suc len) within ran = go (λ on. run-front on after rest len omega) (next stage byte) refl
+  where
+    go : ((on : reader-Stage) → run on rest ≡ (after, drop len rest) → run on (take len rest) ≡ (after, []))
+        → (found : Option reader-Stage) → next stage byte ≡ found
+        → run stage (byte ∷ take len rest) ≡ (after, [])
+    go _ None is = let stopped : spot stage (byte ∷ rest) ≡ (after, drop len rest) = rw is at ran in
+        absurd (grind (lengths, ap (λ (it : reader-Stage × List ℕ). length it.1) stopped))
+    go later (Some on) is = rw is (later on (rw is at ran))
+
+-- ---- Integers
+
+digits-run : (stage : reader-Stage) (fuel n : ℕ) → (stage ≡ Start) ⊎ (stage ≡ Minus) → n ≤ fuel → 1 ≤ n
+    → run stage (digits_within fuel n) ≡ (Whole, [])
+digits-run stage zero n first within some = absurd omega
+digits-run stage (suc fuel) n first within some =
+  let cases : (n < 10) ⊎ (10 ≤ n) = omega in
+  elim cases [
+    | inl small ↦
+        let none : ltb n 10 ≡ true = grind in
+        let last : n % 10 ≡ n = omega in
+        rw (none, last) (one stage n first small some)
+    | inr large ↦
+        let more : ltb n 10 ≡ false = grind in
+        rw more (run-append stage Whole (digits_within fuel (n / 10)) [ 48 + n % 10 ]
+            (digits-run stage fuel (n / 10) first omega omega)
+          ∙ after-whole (n % 10) omega)
+  ]
+  where
+    one : (stage : reader-Stage) (n : ℕ) → (stage ≡ Start) ⊎ (stage ≡ Minus) → n < 10 → 1 ≤ n
+        → run stage [ 48 + n ] ≡ (Whole, [])
+    one stage n (inl is) small some = rw is grind
+    one stage n (inr is) small some = rw is grind
+
+    after-whole : (n : ℕ) → n < 10 → run Whole [ 48 + n ] ≡ (Whole, [])
+    after-whole n small = grind
+
+pub integer-runs : (number : ℤ)
+    → (stage : reader-Stage) × (run Start (of_integer number) ≡ (stage, [])) × (is_whole stage ≡ true)
+integer-runs (pos zero) = (Zero, refl, refl)
+integer-runs (pos (suc n)) = (Whole, digits-run Start (suc n) (suc n) (inl refl) omega omega, refl)
+integer-runs (negsuc n) = (Whole, digits-run Minus (suc n) (suc n) (inr refl) omega omega, refl)
+
+pub not-minus-zero : (number : ℤ) → of_integer number ≢ [ 45, 48 ]
+not-minus-zero (pos zero) same = absurd cc
+not-minus-zero (pos (suc n)) same =
+    absurd (cc only (sym (digits-run Start (suc n) (suc n) (inl refl) omega omega) ∙ ap (run Start) same))
+not-minus-zero (negsuc n) same =
+    absurd (cc only (sym (digits-run Minus (suc n) (suc n) (inr refl) omega omega) ∙ ap (λ it. run Start it) same))
+
+-- A scan of a number and what follows it stops right after the number.
+pub cut : (text number tail : List ℕ) (stage end : reader-Stage) (len : ℕ) → text ≡ number ++ tail
+    → run Start number ≡ (end, []) → is_end end ≡ true → Stops tail
+    → run Start text ≡ (stage, drop len text)
+    → (stage ≡ end) × (drop len text ≡ tail) × (take len text ≡ number)
+cut text number tail stage end len text-is ran ends stops scanned =
+  let both : spot stage (drop len text) ≡ (end, tail)
+        = sym scanned ∙ ap (run Start) text-is ∙ run-to Start end number tail ran ends stops in
+  let rest : drop len text ≡ tail = ap (λ (it : reader-Stage × List ℕ). it.1) both in
+  let whole : take len text ++ tail ≡ number ++ tail
+        = ap (λ it. take len text ++ it) (sym rest) ∙ take-append-drop len text ∙ text-is in
+  (ap (λ (it : reader-Stage × List ℕ). it.0) both, rest, append_cancel_right (take len text) number tail whole)
+
+pub whole-ends : (stage : reader-Stage) → is_whole stage ≡ true → is_end stage ≡ true
+whole-ends stage whole = grind
+
+pub cut-integer : (text tail : List ℕ) (number : ℤ) (stage : reader-Stage) (len : ℕ)
+    → text ≡ of_integer number ++ tail → Stops tail → run Start text ≡ (stage, drop len text)
+    → (is_whole stage ≡ true) × (is_end stage ≡ true) × (drop len text ≡ tail) × (take len text ≡ of_integer number)
+cut-integer text tail number stage len text-is stops scanned =
+  let (end, ran, whole) = integer-runs number in
+  let (same, rest, front) =
+        cut text (of_integer number) tail stage end len text-is ran (whole-ends end whole) stops scanned in
+  (ap is_whole same ∙ whole, ap is_end same ∙ whole-ends end whole, rest, front)
+
+-- ---- An integer's text is UTF-8
+
+digits-utf8 : (text : List ℕ) → AreDigits text → IsUtf8 text
+digits-utf8 [] _ = utf8_empty
+digits-utf8 (byte ∷ rest) (is, others) =
+    utf8_before byte rest (inl omega, ap (λ it. it ++ rest) (sym (encode_ascii omega))) (digits-utf8 rest others)
+
+pub integer-utf8 : (number : ℤ) → IsUtf8 (of_integer number)
+integer-utf8 (pos n) = digits-utf8 (of_natural n) (is_numeral n).1
+integer-utf8 (negsuc n) = utf8_before 45 (of_natural (suc n)) (inl omega, refl) (digits-utf8 (of_natural (suc n)) (is_numeral (suc n)).1)

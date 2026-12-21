@@ -1,0 +1,131 @@
+//! What it writes is `specs.written`.
+
+use crate::Value;
+
+/// `indent` is the depth of the value being written, or `None` for compact output.
+pub(crate) fn write_value(out: &mut String, value: &Value, indent: Option<usize>)
+    ensures { out.new ≡ out.old ++ specs.written indent value.now }
+{
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(true) => out.push_str("true"),
+        Value::Bool(false) => out.push_str("false"),
+        Value::Int(number) => write_int(out, *number),
+        Value::Number(text) => out.push_str(text.as_str()),
+        Value::Text(text) => write_string(out, text.as_str()),
+        Value::Array(items) => write_items(out, items.as_slice(), indent),
+        Value::Object(fields) => write_fields(out, fields.as_slice(), indent),
+    }
+}
+
+fn write_int(out: &mut String, number: i64)
+    ensures { out.new ≡ out.old ++ specs.decimal.of_integer number }
+{
+    let text = number.to_string();
+    out.push_str(text.as_str());
+}
+
+fn write_items(out: &mut String, items: &[Value], indent: Option<usize>)
+    ensures { out.new ≡ out.old ++ 91 ∷ specs.items_from indent true (types.Value-list-back items.now) }
+{
+    out.push_str("[");
+    let inner = deeper(indent);
+    let mut first = true;
+    for item in items {
+        if !first {
+            out.push_str(",");
+        }
+        new_line(out, inner);
+        write_value(out, item, inner);
+        first = false;
+    }
+    if !first {
+        new_line(out, indent);
+    }
+    out.push_str("]");
+}
+
+fn write_fields(out: &mut String, fields: &[(String, Value)], indent: Option<usize>)
+    ensures { out.new ≡ out.old ++ 123 ∷ specs.fields_from indent true (types.Value-Object-pair-list-back fields.now) }
+{
+    out.push_str("{");
+    let inner = deeper(indent);
+    let mut first = true;
+    for field in fields {
+        if !first {
+            out.push_str(",");
+        }
+        new_line(out, inner);
+        write_string(out, field.0.as_str());
+        out.push_str(if indent.is_some() { ": " } else { ":" });
+        write_value(out, &field.1, inner);
+        first = false;
+    }
+    if !first {
+        new_line(out, indent);
+    }
+    out.push_str("}");
+}
+
+fn deeper(indent: Option<usize>) -> Option<usize>
+    ensures { result ≡ specs.deeper indent }
+{
+    match indent {
+        Some(depth) => Some(if depth < usize::MAX { depth + 1 } else { depth }),
+        None => None,
+    }
+}
+
+fn new_line(out: &mut String, indent: Option<usize>)
+    ensures { out.new ≡ out.old ++ specs.line indent }
+{
+    if let Some(depth) = indent {
+        out.push_str("\n");
+        let mut left = depth;
+        while left > 0 {
+            out.push_str("  ");
+            left -= 1;
+        }
+    }
+}
+
+fn write_string(out: &mut String, text: &str)
+    ensures { out.new ≡ out.old ++ specs.quoted text.now }
+{
+    out.push_str("\"");
+    for c in text.chars() {
+        write_char(out, c);
+    }
+    out.push_str("\"");
+}
+
+fn write_char(out: &mut String, c: char)
+    ensures { out.new ≡ out.old ++ specs.escaped (specs.utf8.encode c) }
+{
+    match c {
+        '"' => out.push_str("\\\""),
+        '\\' => out.push_str("\\\\"),
+        '\u{8}' => out.push_str("\\b"),
+        '\u{c}' => out.push_str("\\f"),
+        '\n' => out.push_str("\\n"),
+        '\r' => out.push_str("\\r"),
+        '\t' => out.push_str("\\t"),
+        _ => {
+            let code = c as u32;
+            if code < 0x20 {
+                out.push_str("\\u00");
+                out.push(hex_digit(code as u8 / 16));
+                out.push(hex_digit(code as u8 % 16));
+            } else {
+                out.push(c);
+            }
+        }
+    }
+}
+
+fn hex_digit(digit: u8) -> char
+    requires { digit < 16 }
+    ensures { result ≡ specs.hex digit }
+{
+    if digit < 10 { (b'0' + digit) as char } else { (b'a' + digit - 10) as char }
+}

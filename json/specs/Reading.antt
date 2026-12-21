@@ -1,0 +1,119 @@
+from Prim.Native.Nat use suc, zero
+use Rattle.core.specs.Numbers.Decimal as decimal
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.json.types use
+    Array, Bool as Boolean, Int, Null, Number, Object, Text, Value, Value-list, Value-list-cons,
+    Value-list-nil, Value-Object-pair, Value-Object-pair-list, Value-Object-pair-list-cons,
+    Value-Object-pair-list-nil, Value-Object-pair-make
+from Rattle.json.types use
+    Exponent, Fraction, Minus, Point, Power, Sign,
+    reader-Stage, Start, Whole, Zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, leb, pos, true, ℕ, ℤ, ⊤, ◌&&◌,
+    ◌+◌, ◌-◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤ℤ◌
+from RattleIntegers.Integer use negsuc
+from RattleOwnership.References use RefValue
+
+-- The reader gave this value, and left this text.
+abbrev pub Gives : {A E : Type 0} → Result (A × RefValue (List ℕ)) E → A → List ℕ → Type 0
+Gives (Ok it) value tail = (it.0 ≡ value) × (it.1.now ≡ tail)
+Gives (Err _) _ _ = ⊥
+
+-- If it gave a value, this holds of it.
+abbrev pub Gave : {A E : Type 0} → (A → Type 0) → Result (A × RefValue (List ℕ)) E → Type 0
+Gave P (Ok it) = P it.0
+Gave _ (Err _) = ⊤
+
+abbrev pub is_space : ℕ → Bool
+is_space byte = eqb byte 32 || eqb byte 9 || eqb byte 10 || eqb byte 13
+
+abbrev pub skip_space : List ℕ → List ℕ
+skip_space [] = []
+skip_space (byte ∷ rest) = cond (is_space byte) (skip_space rest) (byte ∷ rest)
+
+abbrev pub IsSpace : List ℕ → Type 0
+IsSpace [] = ⊤
+IsSpace (byte ∷ rest) = (is_space byte ≡ true) × IsSpace rest
+
+-- ---- Numbers
+
+abbrev pub is_digit : ℕ → Bool
+is_digit byte = leb 48 byte && leb byte 57
+
+abbrev pub is_e : ℕ → Bool
+is_e byte = eqb byte 101 || eqb byte 69
+
+abbrev pub next : reader-Stage → ℕ → Option reader-Stage
+next Start byte =
+    cond (eqb byte 48) (Some Zero) (cond (is_digit byte) (Some Whole)
+      (cond (eqb byte 45) (Some Minus) None))
+next Minus byte = cond (eqb byte 48) (Some Zero) (cond (is_digit byte) (Some Whole) None)
+next Zero byte = cond (eqb byte 46) (Some Point) (cond (is_e byte) (Some Exponent) None)
+next Whole byte =
+    cond (is_digit byte) (Some Whole)
+      (cond (eqb byte 46) (Some Point) (cond (is_e byte) (Some Exponent) None))
+next Point byte = cond (is_digit byte) (Some Fraction) None
+next Fraction byte = cond (is_digit byte) (Some Fraction) (cond (is_e byte) (Some Exponent) None)
+next Exponent byte =
+    cond (is_digit byte) (Some Power) (cond (eqb byte 43 || eqb byte 45) (Some Sign) None)
+next Sign byte = cond (is_digit byte) (Some Power) None
+next Power byte = cond (is_digit byte) (Some Power) None
+
+-- The stage where a number ends, and what is left there.
+abbrev pub run : reader-Stage → List ℕ → reader-Stage × List ℕ
+run stage [] = (stage, [])
+run stage (byte ∷ rest) = elim (next stage byte) [ None ↦ (stage, byte ∷ rest) | Some after ↦ run after rest ]
+
+abbrev pub is_whole : reader-Stage → Bool
+is_whole Zero = true
+is_whole Whole = true
+is_whole _ = false
+
+abbrev pub is_end : reader-Stage → Bool
+is_end Fraction = true
+is_end Power = true
+is_end stage = is_whole stage
+
+-- No number goes on with what follows it.
+abbrev pub Stops : List ℕ → Type 0
+Stops [] = ⊤
+Stops (byte ∷ _) = (is_digit byte ≡ false) × (is_e byte ≡ false) × (eqb byte 46 ≡ false)
+
+abbrev pub InRange : ℤ → Type 0
+InRange number = (negsuc (2 ^ 63 - 1) ≤ℤ number) × (number ≤ℤ pos (2 ^ 63 - 1))
+
+-- A JSON number that isn't written as an `i64`. "-0" counts as one of these.
+abbrev pub IsNumber : List ℕ → Type 0
+IsNumber text =
+    IsUtf8 text
+    × (stage : reader-Stage)
+    × (run Start text ≡ (stage, []))
+    × (is_end stage ≡ true)
+    × (is_whole stage ≡ true → text ≢ [ 45, 48 ]
+        → (number : ℤ) → ¬ (decimal.ReadsAsInteger (2 ^ 63 - 1) text number))
+
+-- ---- What can be written and read back: at most `room` levels of arrays and objects, and a `Number`
+-- that is one. The rest is so for any value that a program can hold.
+
+abbrev mutual
+  pub Fits : (room : ℕ) → Value → Type 0
+  Fits _ Null = ⊤
+  Fits _ (Boolean _) = ⊤
+  Fits _ (Int number) = InRange number
+  Fits _ (Number text) = IsNumber text
+  Fits _ (Text text) = IsUtf8 text
+  Fits zero (Array _) = ⊥
+  Fits (suc room) (Array items) = AllFit room items
+  Fits zero (Object _) = ⊥
+  Fits (suc room) (Object fields) = FieldsFit room fields
+
+  pub AllFit : (room : ℕ) → Value-list → Type 0
+  AllFit _ Value-list-nil = ⊤
+  AllFit room (Value-list-cons item rest) = Fits room item × AllFit room rest
+
+  pub FieldsFit : (room : ℕ) → Value-Object-pair-list → Type 0
+  FieldsFit _ Value-Object-pair-list-nil = ⊤
+  FieldsFit room (Value-Object-pair-list-cons field rest) = FieldFits room field × FieldsFit room rest
+
+  pub FieldFits : (room : ℕ) → Value-Object-pair → Type 0
+  FieldFits room (Value-Object-pair-make name value) = IsUtf8 name × Fits room value

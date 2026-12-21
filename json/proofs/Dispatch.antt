@@ -1,0 +1,264 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Dispatch ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+use Rattle.json.crate.needs as needs
+from Rattle.json.crate.proofs.Gives use failed, gave
+from Rattle.json.crate.proofs.Items use fields-back, items-back
+from Rattle.json.crate.proofs.Values use
+    array-fits, integer-fits, is-any, is-array, is-false, is-null, is-number, is-object, is-text, is-true, is_numeric,
+    look, number-fits, object-fits, starts, text-fits
+use Rattle.json.specs as specs
+from Rattle.json.specs.Reading use AllFit, FieldsFit, Fits
+from Rattle.json.specs.Written use escaped, fields_from, items_from, written
+use Rattle.json.types as types
+from Rattle.json.types use Array, Bool as Boolean, Int, Null, Number, Object, Text, Value
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, inl, inr, leb, length, refl, true, ℕ,
+    ℤ, ⊤, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.List use append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+none-left : (text : List ℕ) → (0 < length text → ⊥) → text ≡ []
+none-left [] _ = refl
+none-left (_ ∷ _) none = absurd (none omega)
+
+-- What each branch knows of the value that was written: `seen` is what its text starts with.
+after-first : {first : ℕ} {rest skipped more : List ℕ} {byte : ℕ} → skipped ≡ first ∷ rest → skipped ≡ byte ∷ more
+    → rest ≡ more
+after-first one two = ap (drop 1) (sym one ∙ two)
+
+pub reader-value-returns-else-split_first-clause-reads {𝓁} :
+    needs.reader-value-returns-else-split_first-clause-reads-goal {𝓁}
+reader-value-returns-else-split_first-clause-reads known layout space it tail fits is-space _ text-is =
+    let seen = look layout known.args.room space it tail known.args.text.now known.skip_space-text.result.now fits is-space
+          text-is known.skip_space-text.ensures.value in
+    absurd (seen.2 (none-left _ (rw known.in-None.is at known.split_first-first.ensures.value)))
+
+pub reader-value-returns-in_err-read-clause-reads {𝓁} :
+    needs.reader-value-returns-in_err-read-clause-reads-goal {𝓁}
+reader-value-returns-in_err-read-clause-reads known layout space it tail fits is-space _ text-is =
+    let seen = look layout known.args.room space it tail known.args.text.now known.skip_space-text.result.now fits is-space
+          text-is known.skip_space-text.ensures.value in
+    let split : known.skip_space-text.result.now ≡ known.in-Some.field-0.0.now ∷ known.in-Some.field-0.1.now
+          = (rw known.in-Some.is at known.split_first-first.ensures.value).1 in
+    let start = seen.1 _ _ split in
+    let (t, is) = is-text it (subst (λ byte. starts it byte ≡ true) known.if-first-eq34.is start) in
+    let after : known.in-Some.field-0.1.now ≡ escaped t ++ 34 ∷ tail
+          = after-first split (seen.0 ∙ ap (λ it. written layout it ++ tail) is) ∙ append_assoc (escaped t) [ 34 ] tail in
+    let read = known.string-read.ensures.reads t tail (text-fits known.args.room t (subst (Fits known.args.room) is fits)) after in
+    absurd (failed known.in_err-read.is read)
+
+pub reader-value-returns-then-first-eq34-clause-reads {𝓁} :
+    needs.reader-value-returns-then-first-eq34-clause-reads-goal {𝓁}
+reader-value-returns-then-first-eq34-clause-reads known layout space it tail fits is-space _ text-is =
+    let seen = look layout known.args.room space it tail known.args.text.now known.skip_space-text.result.now fits is-space
+          text-is known.skip_space-text.ensures.value in
+    let split : known.skip_space-text.result.now ≡ known.in-Some.field-0.0.now ∷ known.in-Some.field-0.1.now
+          = (rw known.in-Some.is at known.split_first-first.ensures.value).1 in
+    let start = seen.1 _ _ split in
+    let (t, is) = is-text it (subst (λ byte. starts it byte ≡ true) known.if-first-eq34.is start) in
+    let after : known.in-Some.field-0.1.now ≡ escaped t ++ 34 ∷ tail
+          = after-first split (seen.0 ∙ ap (λ it. written layout it ++ tail) is) ∙ append_assoc (escaped t) [ 34 ] tail in
+    let read = known.string-read.ensures.reads t tail (text-fits known.args.room t (subst (Fits known.args.room) is fits)) after in
+    let got = gave known.in_ok-read.is read in
+    (ap Text got.0 ∙ sym is, got.1)
+
+pub reader-value-returns-then-room-eq0-clause-reads {𝓁} :
+    needs.reader-value-returns-then-room-eq0-clause-reads-goal {𝓁}
+reader-value-returns-then-room-eq0-clause-reads known layout space it tail fits is-space _ text-is =
+    let seen = look layout known.args.room space it tail known.args.text.now known.skip_space-text.result.now fits is-space
+          text-is known.skip_space-text.ensures.value in
+    let split : known.skip_space-text.result.now ≡ known.in-Some.field-0.0.now ∷ known.in-Some.field-0.1.now
+          = (rw known.in-Some.is at known.split_first-first.ensures.value).1 in
+    let start = seen.1 _ _ split in
+    elim known.after-if-first-eq123-2.branch [
+      | inl way ↦
+          let (fields, is) = is-object it (subst (λ byte. starts it byte ≡ true) way.if-first-eq123.is start) in
+          absurd ((object-fits known.args.room fields (subst (Fits known.args.room) is fits)).0 known.if-room-eq0.is)
+      | inr way ↦
+          let (items, is) = is-array it (subst (λ byte. starts it byte ≡ true) way.if-first-eq91.is start) in
+          absurd ((array-fits known.args.room items (subst (Fits known.args.room) is fits)).0 known.if-room-eq0.is)
+    ]
+
+pub reader-value-returns-in_err-items-clause-reads {𝓁} :
+    needs.reader-value-returns-in_err-items-clause-reads-goal {𝓁}
+reader-value-returns-in_err-items-clause-reads known layout space it tail fits is-space _ text-is =
+    let seen = look layout known.args.room space it tail known.args.text.now known.skip_space-text.result.now fits is-space
+          text-is known.skip_space-text.ensures.value in
+    let split : known.skip_space-text.result.now ≡ known.in-Some.field-0.0.now ∷ known.in-Some.field-0.1.now
+          = (rw known.in-Some.is at known.split_first-first.ensures.value).1 in
+    let start = seen.1 _ _ split in
+    let (items, is) = is-array it (subst (λ byte. starts it byte ≡ true) known.if-first-eq91-then-first-eq91.is start) in
+    let after : known.in-Some.field-0.1.now ≡ items_from layout true items ++ tail
+          = after-first split (seen.0 ∙ ap (λ it. written layout it ++ tail) is) in
+    let read = known.array-items.ensures.reads layout items tail
+          (array-fits known.args.room items (subst (Fits known.args.room) is fits)).1 after in
+    absurd (failed known.in_err-items.is read)
+
+pub reader-value-returns-then-first-eq91-clause-reads {𝓁} :
+    needs.reader-value-returns-then-first-eq91-clause-reads-goal {𝓁}
+reader-value-returns-then-first-eq91-clause-reads known layout space it tail fits is-space _ text-is =
+    let seen = look layout known.args.room space it tail known.args.text.now known.skip_space-text.result.now fits is-space
+          text-is known.skip_space-text.ensures.value in
+    let split : known.skip_space-text.result.now ≡ known.in-Some.field-0.0.now ∷ known.in-Some.field-0.1.now
+          = (rw known.in-Some.is at known.split_first-first.ensures.value).1 in
+    let start = seen.1 _ _ split in
+    let (items, is) = is-array it (subst (λ byte. starts it byte ≡ true) known.if-first-eq91-then-first-eq91.is start) in
+    let after : known.in-Some.field-0.1.now ≡ items_from layout true items ++ tail
+          = after-first split (seen.0 ∙ ap (λ it. written layout it ++ tail) is) in
+    let read = known.array-items.ensures.reads layout items tail
+          (array-fits known.args.room items (subst (Fits known.args.room) is fits)).1 after in
+    let got = gave known.in_ok-items.is read in
+    (ap (λ list. Array (types.Value-list-back list)) got.0 ∙ ap Array (items-back items) ∙ sym is, got.1)
+
+pub reader-value-returns-in_err-fields-clause-reads {𝓁} :
+    needs.reader-value-returns-in_err-fields-clause-reads-goal {𝓁}
+reader-value-returns-in_err-fields-clause-reads known layout space it tail fits is-space _ text-is =
+    let seen = look layout known.args.room space it tail known.args.text.now known.skip_space-text.result.now fits is-space
+          text-is known.skip_space-text.ensures.value in
+    let split : known.skip_space-text.result.now ≡ known.in-Some.field-0.0.now ∷ known.in-Some.field-0.1.now
+          = (rw known.in-Some.is at known.split_first-first.ensures.value).1 in
+    let start = seen.1 _ _ split in
+    let curly : known.in-Some.field-0.0.now ≡ 123 = elim known.after-if-first-eq123-2.branch [
+          | inl way ↦ way.if-first-eq123.is
+          | inr way ↦ absurd (known.if-first-eq91-then-first-eq91.is way.if-first-eq91.is)
+        ] in
+    let (fields, is) = is-object it (subst (λ byte. starts it byte ≡ true) curly start) in
+    let after : known.in-Some.field-0.1.now ≡ fields_from layout true fields ++ tail
+          = after-first split (seen.0 ∙ ap (λ it. written layout it ++ tail) is) in
+    let read = known.object-fields.ensures.reads layout fields tail
+          (object-fits known.args.room fields (subst (Fits known.args.room) is fits)).1 after in
+    absurd (failed known.in_err-fields.is read)
+
+pub reader-value-returns-then-first-eq91-2-clause-reads {𝓁} :
+    needs.reader-value-returns-then-first-eq91-2-clause-reads-goal {𝓁}
+reader-value-returns-then-first-eq91-2-clause-reads known layout space it tail fits is-space _ text-is =
+    let seen = look layout known.args.room space it tail known.args.text.now known.skip_space-text.result.now fits is-space
+          text-is known.skip_space-text.ensures.value in
+    let split : known.skip_space-text.result.now ≡ known.in-Some.field-0.0.now ∷ known.in-Some.field-0.1.now
+          = (rw known.in-Some.is at known.split_first-first.ensures.value).1 in
+    let start = seen.1 _ _ split in
+    let curly : known.in-Some.field-0.0.now ≡ 123 = elim known.after-if-first-eq123-2.branch [
+          | inl way ↦ way.if-first-eq123.is
+          | inr way ↦ absurd (known.if-first-eq91-then-first-eq91.is way.if-first-eq91.is)
+        ] in
+    let (fields, is) = is-object it (subst (λ byte. starts it byte ≡ true) curly start) in
+    let after : known.in-Some.field-0.1.now ≡ fields_from layout true fields ++ tail
+          = after-first split (seen.0 ∙ ap (λ it. written layout it ++ tail) is) in
+    let read = known.object-fields.ensures.reads layout fields tail
+          (object-fits known.args.room fields (subst (Fits known.args.room) is fits)).1 after in
+    let got = gave known.in_ok-fields.is read in
+    (ap (λ list. Object (types.Value-Object-pair-list-back list)) got.0
+      ∙ ap Object (fields-back fields) ∙ sym is, got.1)
+
+pub reader-value-returns-then-first-le57-clause-reads {𝓁} :
+    needs.reader-value-returns-then-first-le57-clause-reads-goal {𝓁}
+reader-value-returns-then-first-le57-clause-reads known layout space it tail fits is-space stops text-is =
+    let seen = look layout known.args.room space it tail known.args.text.now known.skip_space-text.result.now fits is-space
+          text-is known.skip_space-text.ensures.value in
+    let split : known.skip_space-text.result.now ≡ known.in-Some.field-0.0.now ∷ known.in-Some.field-0.1.now
+          = (rw known.in-Some.is at known.split_first-first.ensures.value).1 in
+    let start = seen.1 _ _ split in
+    let numeric : is_numeric known.in-Some.field-0.0.now ≡ true = elim known.after-if-first-eq45-2.branch [
+          | inl way ↦ grind only way.if-first-eq45.is
+          | inr way ↦ grind only (way.if-first.is, way.if-first-le57.is)
+        ] in
+    elim (is-number it known.in-Some.field-0.0.now start numeric) [
+      | inl (n, is) ↦
+          let got = known.number.ensures.whole n tail (integer-fits known.args.room n (subst (Fits known.args.room) is fits))
+                stops (seen.0 ∙ ap (λ it. written layout it ++ tail) is) in
+          subst (λ it. specs.Gives known.number.result it tail) (sym is) got
+      | inr (t, is) ↦
+          let got = known.number.ensures.other t tail (number-fits known.args.room t (subst (Fits known.args.room) is fits))
+                stops (seen.0 ∙ ap (λ it. written layout it ++ tail) is) in
+          subst (λ it. specs.Gives known.number.result it tail) (sym is) got
+    ]
+
+pub reader-value-returns-in_err-word-clause-reads {𝓁} :
+    needs.reader-value-returns-in_err-word-clause-reads-goal {𝓁}
+reader-value-returns-in_err-word-clause-reads known layout space it tail fits is-space _ text-is =
+    let seen = look layout known.args.room space it tail known.args.text.now known.skip_space-text.result.now fits is-space
+          text-is known.skip_space-text.ensures.value in
+    let split : known.skip_space-text.result.now ≡ known.in-Some.field-0.0.now ∷ known.in-Some.field-0.1.now
+          = (rw known.in-Some.is at known.split_first-first.ensures.value).1 in
+    let start = seen.1 _ _ split in
+    let is = is-null it (subst (λ byte. starts it byte ≡ true) known.if-first-eq110.is start) in
+    let read = known.word.ensures.value tail (seen.0 ∙ ap (λ it. written layout it ++ tail) is) in
+    absurd (rw known.in_err-word.is at read)
+
+pub reader-value-returns-then-first-eq110-clause-reads {𝓁} :
+    needs.reader-value-returns-then-first-eq110-clause-reads-goal {𝓁}
+reader-value-returns-then-first-eq110-clause-reads known layout space it tail fits is-space _ text-is =
+    let seen = look layout known.args.room space it tail known.args.text.now known.skip_space-text.result.now fits is-space
+          text-is known.skip_space-text.ensures.value in
+    let split : known.skip_space-text.result.now ≡ known.in-Some.field-0.0.now ∷ known.in-Some.field-0.1.now
+          = (rw known.in-Some.is at known.split_first-first.ensures.value).1 in
+    let start = seen.1 _ _ split in
+    let is = is-null it (subst (λ byte. starts it byte ≡ true) known.if-first-eq110.is start) in
+    let read = known.word.ensures.value tail (seen.0 ∙ ap (λ it. written layout it ++ tail) is) in
+    (sym is, rw known.in_ok-word.is at read)
+
+pub reader-value-returns-in_err-word-2-clause-reads {𝓁} :
+    needs.reader-value-returns-in_err-word-2-clause-reads-goal {𝓁}
+reader-value-returns-in_err-word-2-clause-reads known layout space it tail fits is-space _ text-is =
+    let seen = look layout known.args.room space it tail known.args.text.now known.skip_space-text.result.now fits is-space
+          text-is known.skip_space-text.ensures.value in
+    let split : known.skip_space-text.result.now ≡ known.in-Some.field-0.0.now ∷ known.in-Some.field-0.1.now
+          = (rw known.in-Some.is at known.split_first-first.ensures.value).1 in
+    let start = seen.1 _ _ split in
+    let is = is-true it (subst (λ byte. starts it byte ≡ true) known.if-first-eq116.is start) in
+    let read = known.word-then-first-eq116.ensures.value tail (seen.0 ∙ ap (λ it. written layout it ++ tail) is) in
+    absurd (rw known.in_err-word-2.is at read)
+
+pub reader-value-returns-then-first-eq116-clause-reads {𝓁} :
+    needs.reader-value-returns-then-first-eq116-clause-reads-goal {𝓁}
+reader-value-returns-then-first-eq116-clause-reads known layout space it tail fits is-space _ text-is =
+    let seen = look layout known.args.room space it tail known.args.text.now known.skip_space-text.result.now fits is-space
+          text-is known.skip_space-text.ensures.value in
+    let split : known.skip_space-text.result.now ≡ known.in-Some.field-0.0.now ∷ known.in-Some.field-0.1.now
+          = (rw known.in-Some.is at known.split_first-first.ensures.value).1 in
+    let start = seen.1 _ _ split in
+    let is = is-true it (subst (λ byte. starts it byte ≡ true) known.if-first-eq116.is start) in
+    let read = known.word-then-first-eq116.ensures.value tail (seen.0 ∙ ap (λ it. written layout it ++ tail) is) in
+    (sym is, rw known.in_ok-word-2.is at read)
+
+pub reader-value-returns-in_err-word-3-clause-reads {𝓁} :
+    needs.reader-value-returns-in_err-word-3-clause-reads-goal {𝓁}
+reader-value-returns-in_err-word-3-clause-reads known layout space it tail fits is-space _ text-is =
+    let seen = look layout known.args.room space it tail known.args.text.now known.skip_space-text.result.now fits is-space
+          text-is known.skip_space-text.ensures.value in
+    let split : known.skip_space-text.result.now ≡ known.in-Some.field-0.0.now ∷ known.in-Some.field-0.1.now
+          = (rw known.in-Some.is at known.split_first-first.ensures.value).1 in
+    let start = seen.1 _ _ split in
+    let is = is-false it (subst (λ byte. starts it byte ≡ true) known.if-first-eq102.is start) in
+    let read = known.word-then-first-eq102.ensures.value tail (seen.0 ∙ ap (λ it. written layout it ++ tail) is) in
+    absurd (rw known.in_err-word-3.is at read)
+
+pub reader-value-returns-then-first-eq102-clause-reads {𝓁} :
+    needs.reader-value-returns-then-first-eq102-clause-reads-goal {𝓁}
+reader-value-returns-then-first-eq102-clause-reads known layout space it tail fits is-space _ text-is =
+    let seen = look layout known.args.room space it tail known.args.text.now known.skip_space-text.result.now fits is-space
+          text-is known.skip_space-text.ensures.value in
+    let split : known.skip_space-text.result.now ≡ known.in-Some.field-0.0.now ∷ known.in-Some.field-0.1.now
+          = (rw known.in-Some.is at known.split_first-first.ensures.value).1 in
+    let start = seen.1 _ _ split in
+    let is = is-false it (subst (λ byte. starts it byte ≡ true) known.if-first-eq102.is start) in
+    let read = known.word-then-first-eq102.ensures.value tail (seen.0 ∙ ap (λ it. written layout it ++ tail) is) in
+    (sym is, rw known.in_ok-word-3.is at read)
+
+pub reader-value-returns-clause-reads {𝓁} :
+    needs.reader-value-returns-clause-reads-goal {𝓁}
+reader-value-returns-clause-reads known layout space it tail fits is-space _ text-is =
+    let seen = look layout known.args.room space it tail known.args.text.now known.skip_space-text.result.now fits is-space
+          text-is known.skip_space-text.ensures.value in
+    let split : known.skip_space-text.result.now ≡ known.in-Some.field-0.0.now ∷ known.in-Some.field-0.1.now
+          = (rw known.in-Some.is at known.split_first-first.ensures.value).1 in
+    let start = seen.1 _ _ split in
+    let numeric : is_numeric known.in-Some.field-0.0.now ≡ false = elim known.not-then-first.branch [
+          | inl way ↦ grind only (known.if-first-eq45.is, way.if-first.is)
+          | inr way ↦ grind only (known.if-first-eq45.is, way.if-first-le57.is)
+        ] in
+    absurd (is-any it known.in-Some.field-0.0.now start known.if-first-eq34.is known.if-first-eq123.is
+      known.if-first-eq91.is numeric known.if-first-eq110.is known.if-first-eq116.is known.if-first-eq102.is)

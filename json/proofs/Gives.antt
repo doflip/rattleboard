@@ -1,0 +1,11 @@
+from Rattle.json.specs.Reading use Gives
+from RattleGenerated.Prelude use Err, List, Ok, Result, ℕ, ◌≡◌
+from RattleOwnership.References use RefValue
+
+mod _ {A E : Type 0} {result : Result (A × RefValue (List ℕ)) E} {value : A} {tail : List ℕ} where
+  pub gave : {it : A × RefValue (List ℕ)} → result ≡ Ok it → Gives result value tail
+      → (it.0 ≡ value) × (it.1.now ≡ tail)
+  gave is gives = rw is at gives
+
+  pub failed : {error : E} → result ≡ Err error → Gives result value tail → ⊥
+  failed is gives = rw is at gives

@@ -1,0 +1,68 @@
+-- Facts about the specs alone.
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Text.Utf8 use encode_ascii
+from Rattle.core.specs.Text.Utf8 use IsScalar, encode, last_bits
+from Rattle.json.specs.Reading use IsSpace, Stops, is_digit, is_e, is_space, next, run, skip_space
+from Rattle.json.specs.Written use deeper, escape, escaped, indent, line
+from Rattle.json.types use reader-Stage
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, ltb, refl, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub escaped-append : (xs ys : List ℕ) → escaped (xs ++ ys) ≡ escaped xs ++ escaped ys
+escaped-append [] _ = refl
+escaped-append (x ∷ xs) ys = simp (escaped-append xs ys, append_assoc)
+
+pub skip-spaces : (space text : List ℕ) → IsSpace space → skip_space (space ++ text) ≡ skip_space text
+skip-spaces [] _ _ = refl
+skip-spaces (byte ∷ rest) text (is, others) = rw is (skip-spaces rest text others)
+
+pub indent-space : (depth : ℕ) → IsSpace (indent depth)
+indent-space zero = tt
+indent-space (suc depth) = (refl, (refl, indent-space depth))
+
+pub line-space : (layout : Option ℕ) → IsSpace (line layout)
+line-space None = tt
+line-space (Some depth) = (refl, indent-space depth)
+
+-- Only bytes below 128 are escaped, so a wide character is written as it is.
+pub escape-high : (byte : ℕ) → 128 ≤ byte → escape byte ≡ [ byte ]
+escape-high byte high = grind
+
+pub escaped-wide : (c : ℕ) → 128 ≤ c → escaped (encode c) ≡ encode c
+escaped-wide c high = grind (escape-high)
+
+pub skip-to : (space : List ℕ) (byte : ℕ) (rest text : List ℕ) → IsSpace space → is_space byte ≡ false
+    → text ≡ space ++ byte ∷ rest
+    → skip_space text ≡ byte ∷ rest
+skip-to space byte rest text is not text-is =
+    ap skip_space text-is ∙ skip-spaces space (byte ∷ rest) is ∙ rw not refl
+
+-- ---- What a string goes on with, by its next byte
+
+pub at-quote : (left tail after : List ℕ) → escaped left ++ 34 ∷ tail ≡ 34 ∷ after → (left ≡ []) × (after ≡ tail)
+at-quote [] tail after same = (refl, cc)
+at-quote (byte ∷ left) tail after same = absurd grind
+
+pub at-slash : (left tail after : List ℕ) → escaped left ++ 34 ∷ tail ≡ 92 ∷ after
+    → (byte : ℕ) × (later : List ℕ) × (left ≡ byte ∷ later) × (byte < 128)
+      × (92 ∷ after ≡ escape byte ++ (escaped later ++ 34 ∷ tail))
+at-slash [] tail after same = absurd cc
+at-slash (byte ∷ later) tail after same =
+  let split : escape byte ++ (escaped later ++ 34 ∷ tail) ≡ 92 ∷ after
+        = sym (append_assoc (escape byte) (escaped later) (34 ∷ tail)) ∙ same in
+  let small : byte < 128 = grind only split in
+  (byte, later, refl, small, sym split)
+
+pub at-plain : (byte : ℕ) (left tail after : List ℕ) → byte ≢ 34 → byte ≢ 92
+    → escaped left ++ 34 ∷ tail ≡ byte ∷ after
+    → (32 ≤ byte) × ((later : List ℕ) × (left ≡ byte ∷ later) × (after ≡ escaped later ++ 34 ∷ tail))
+at-plain byte [] tail after not not-slash same = absurd (not cc)
+at-plain byte (first ∷ later) tail after not not-slash same =
+  let split : escape first ++ (escaped later ++ 34 ∷ tail) ≡ byte ∷ after
+        = sym (append_assoc (escape first) (escaped later) (34 ∷ tail)) ∙ same in
+  let plain : (escape first ≡ [ first ]) × (32 ≤ first) = grind only (split, not, not-slash) in
+  let whole : first ∷ (escaped later ++ 34 ∷ tail) ≡ byte ∷ after = ap (λ it. it ++ (escaped later ++ 34 ∷ tail)) (sym plain.0) ∙ split in
+  (grind only (whole, plain.1), (later, cc only whole, cc only whole))

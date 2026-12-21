@@ -1,0 +1,277 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Reader ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.core.specs.Lemmas.Text.Utf8 use encode_ascii
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.core.specs.Lemmas.Numbers.Decimal use reads_integer
+use Rattle.core.specs.Numbers.Decimal as decimal
+from Rattle.core.specs.Text.Utf8 use IsUtf8, encode
+use Rattle.json.crate.needs as needs
+from Rattle.json.crate.proofs.Gives use failed, gave
+from Rattle.json.crate.proofs.Numbers use
+    cut, cut-integer, integer-utf8, not-minus-zero, run-front
+from Rattle.json.crate.proofs.Texts use
+    at-plain, at-quote, at-slash, escaped-append, line-space, skip-spaces, skip-to
+use Rattle.json.specs as specs
+from Rattle.json.specs.Loops use FieldNext, ItemNext, StringNext
+from Rattle.json.specs.Reading use Gave, Gives, IsNumber, is_end, is_whole
+from Rattle.json.specs.Written use colon, hex
+use Rattle.json.types as types
+from Rattle.json.types use Start, reader-Stage
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, inl, inr, leb, length, ltb, pos,
+    refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from RattleOwnership.References use RefValue
+from native.List use drop_of_length-le, lengths, take-append-drop
+from std.List use append-nil, append_assoc, append_cancel_right
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Escapes
+
+pub reader-hex4-returns-in_err-a-clause-reads {𝓁} : needs.reader-hex4-returns-in_err-a-clause-reads-goal {𝓁}
+reader-hex4-returns-in_err-a-clause-reads known _ _ _ text-is =
+    absurd (failed known.in_err-a.is (known.hex_digit-a.ensures.reads 0 _ omega text-is))
+
+pub reader-hex4-returns-in_err-c-clause-reads {𝓁} : needs.reader-hex4-returns-in_err-c-clause-reads-goal {𝓁}
+reader-hex4-returns-in_err-c-clause-reads known byte tail small text-is =
+    let a = gave known.in_ok-a.is (known.hex_digit-a.ensures.reads 0 _ omega text-is) in
+    let b = gave known.in_ok-b.is (known.hex_digit-b.ensures.reads 0 _ omega a.1) in
+    absurd (failed known.in_err-c.is (known.hex_digit-c.ensures.reads (byte / 16) _ omega b.1))
+
+pub reader-hex4-returns-in_err-d-clause-reads {𝓁} : needs.reader-hex4-returns-in_err-d-clause-reads-goal {𝓁}
+reader-hex4-returns-in_err-d-clause-reads known byte tail small text-is =
+    let a = gave known.in_ok-a.is (known.hex_digit-a.ensures.reads 0 _ omega text-is) in
+    let b = gave known.in_ok-b.is (known.hex_digit-b.ensures.reads 0 _ omega a.1) in
+    let c = gave known.in_ok-c.is (known.hex_digit-c.ensures.reads (byte / 16) _ omega b.1) in
+    absurd (failed known.in_err-d.is (known.hex_digit-d.ensures.reads (byte % 16) _ omega c.1))
+
+pub reader-hex4-returns-clause-reads {𝓁} : needs.reader-hex4-returns-clause-reads-goal {𝓁}
+reader-hex4-returns-clause-reads known byte tail small text-is =
+    let a = gave known.in_ok-a.is (known.hex_digit-a.ensures.reads 0 _ omega text-is) in
+    let b = gave known.in_ok-b.is (known.hex_digit-b.ensures.reads 0 _ omega a.1) in
+    let c = gave known.in_ok-c.is (known.hex_digit-c.ensures.reads (byte / 16) _ omega b.1) in
+    let d = gave known.in_ok-d.is (known.hex_digit-d.ensures.reads (byte % 16) _ omega c.1) in
+    (omega (a.0, b.0, c.0, d.0), d.1)
+
+-- ---- Strings
+
+pub reader-string-returns-then-byte-eq34-clause-reads {𝓁} :
+    needs.reader-string-returns-then-byte-eq34-clause-reads-goal {𝓁}
+reader-string-returns-then-byte-eq34-clause-reads known content tail valid text-is =
+    let (left, content-is, rest-is) = known.bytes.invariant content tail text-is in
+    let ended : (left ≡ []) × (known.in-Some.field-0.1.now ≡ tail)
+          = at-quote left tail _ (sym rest-is ∙ grind) in
+    let all : known.bytes.bytes ≡ content = grind (content-is, ended.0, append-nil) in
+    elim known.match-from_utf8.branch [
+      | inl way ↦ rw way.value-2-is (grind (way.in-Ok.is, known.from_utf8.ensures.value, all), ended.1)
+      | inr way ↦ absurd (rw way.in-Err.is at known.from_utf8.ensures.value (subst IsUtf8 (sym all) valid))
+    ]
+
+pub reader-string-returns-in_err-c-clause-reads {𝓁} : needs.reader-string-returns-in_err-c-clause-reads-goal {𝓁}
+reader-string-returns-in_err-c-clause-reads known content tail _ text-is =
+    let (left, _, rest-is) = known.bytes.invariant content tail text-is in
+    let (byte, _, _, _, escape-is) = at-slash left tail known.in-Some.field-0.1.now (sym rest-is ∙ grind) in
+    absurd (failed known.in_err-c.is (known.escape-c.ensures.value byte _ escape-is))
+
+pub reader-string-returns-then-byte-lt32-clause-reads {𝓁} :
+    needs.reader-string-returns-then-byte-lt32-clause-reads-goal {𝓁}
+reader-string-returns-then-byte-lt32-clause-reads known content tail _ text-is =
+    let (left, _, rest-is) = known.bytes.invariant content tail text-is in
+    let plain = at-plain known.in-Some.field-0.0.now left tail known.in-Some.field-0.1.now known.if-byte-eq34.is
+          known.if-byte-eq92.is (sym rest-is ∙ grind) in
+    absurd (omega (plain.0, known.if-byte-lt32.is))
+
+pub reader-string-bytes-preserved {𝓁} : needs.reader-string-bytes-preserved-goal {𝓁}
+reader-string-bytes-preserved known content tail text-is =
+    let (left, content-is, rest-is) = known.bytes.invariant content tail text-is in
+    elim known.if-byte-eq92.branch [
+      | inl way ↦
+          let (byte, later, left-is, small, escape-is) =
+                at-slash left tail known.in-Some.field-0.1.now (sym rest-is ∙ grind) in
+          let read = gave way.in_ok-c.is (way.escape-c.ensures.value byte _ escape-is) in
+          let pushed : known.if-byte-eq92.bytes ≡ known.bytes.bytes ++ [ byte ]
+                = way.bytes-is ∙ way.push_char.ensures.value ∙ ap (λ it. known.bytes.bytes ++ encode it) read.0
+                  ∙ ap (λ it. known.bytes.bytes ++ it) (encode_ascii small) in
+          (later, grind only (content-is, left-is, pushed, append_assoc), ap (λ it. it.now) way.rest-is ∙ read.1)
+      | inr way ↦
+          let plain = at-plain known.in-Some.field-0.0.now left tail known.in-Some.field-0.1.now
+                known.if-byte-eq34.is way.if-byte-eq92.is (sym rest-is ∙ grind) in
+          let (later, left-is, after-is) = plain.1 in
+          (later, grind only (content-is, left-is, way.bytes-is, way.push.ensures.value, append_assoc),
+            ap (λ it. it.now) way.rest-is ∙ after-is)
+    ]
+
+name-at : (space name tail text : List ℕ) → specs.IsSpace space
+    → text ≡ space ++ specs.quoted name ++ 58 ∷ tail
+    → specs.skip_space text ≡ 34 ∷ specs.escaped name ++ 34 ∷ 58 ∷ tail
+name-at space name tail text is-space text-is =
+    skip-to space 34 (specs.escaped name ++ 34 ∷ 58 ∷ tail) text is-space refl (text-is ∙ simp append_assoc)
+
+pub reader-field_name-returns-else-eat-clause-reads {𝓁} :
+    needs.reader-field_name-returns-else-eat-clause-reads-goal {𝓁}
+reader-field_name-returns-else-eat-clause-reads known space name tail is-space _ text-is =
+    absurd (rw known.in-None.is at known.eat-rest.ensures.value _
+      (known.skip_space-text.ensures.value ∙ name-at space name tail _ is-space text-is))
+
+pub reader-field_name-returns-in_err-name-clause-reads {𝓁} :
+    needs.reader-field_name-returns-in_err-name-clause-reads-goal {𝓁}
+reader-field_name-returns-in_err-name-clause-reads known space name tail is-space valid text-is =
+    let after : known.in-Some.field-0.now ≡ specs.escaped name ++ 34 ∷ 58 ∷ tail
+          = grind only (known.in-Some.is, known.eat-rest.ensures.value, known.skip_space-text.ensures.value,
+              name-at space name tail _ is-space text-is) in
+    absurd (failed known.in_err-name.is (known.string-name.ensures.reads name (58 ∷ tail) valid after))
+
+pub reader-field_name-returns-clause-reads {𝓁} : needs.reader-field_name-returns-clause-reads-goal {𝓁}
+reader-field_name-returns-clause-reads known space name tail is-space valid text-is =
+    let after : known.in-Some.field-0.now ≡ specs.escaped name ++ 34 ∷ 58 ∷ tail
+          = grind only (known.in-Some.is, known.eat-rest.ensures.value, known.skip_space-text.ensures.value,
+              name-at space name tail _ is-space text-is) in
+    let read = gave known.in_ok-name.is (known.string-name.ensures.reads name (58 ∷ tail) valid after) in
+    let colon-is : known.skip_space-rest.result.now ≡ 58 ∷ tail
+          = known.skip_space-rest.ensures.value ∙ ap specs.skip_space read.1 in
+    elim known.match-eat-2.branch [
+      | inl way ↦ rw way.value-is (read.0,
+          grind only (way.in-Some-eat.is, known.eat.ensures.value, colon-is))
+      | inr way ↦ absurd (rw way.in-None-eat.is at known.eat.ensures.value _ colon-is)
+    ]
+
+-- ---- Numbers
+
+pub reader-scan-loop-len-preserved {𝓁} : needs.reader-scan-loop-len-preserved-goal {𝓁}
+reader-scan-loop-len-preserved known =
+    let rest-is = drop_next known.args.text.now known.loop-len.len known.element-text.is in
+    let goes = sym known.next.ensures.value ∙ known.in-Some.is in
+    (grind only (known.loop-len-test.is, known.len.ensures.value, known.len-2.is),
+     rw known.len-2.is (sym (ap (specs.run known.loop-len.stage) rest-is ∙ rw goes refl) ∙ known.loop-len.invariant.1))
+
+pub reader-scan-returns-clause-runs {𝓁} : needs.reader-scan-returns-clause-runs-goal {𝓁}
+reader-scan-returns-clause-runs known = elim known.after-loop-len.branch [
+    | inl way ↦
+        let rest-is = drop_next known.args.text.now known.loop-len.len way.element-text.is in
+        let stops = sym way.next.ensures.value ∙ way.in-None.is in
+        sym known.loop-len.invariant.1 ∙ rw rest-is (rw stops refl)
+    | inr way ↦
+        let done : drop known.loop-len.len known.args.text.now ≡ []
+              = drop_of_length-le known.args.text.now (omega (way.loop-len-test.is, known.len.ensures.value)) in
+        sym known.loop-len.invariant.1 ∙ rw done refl
+  ]
+
+pub reader-number-returns-then-not-is_end-clause-whole {𝓁} :
+    needs.reader-number-returns-then-not-is_end-clause-whole-goal {𝓁}
+reader-number-returns-then-not-is_end-clause-whole known number tail _ stops text-is =
+    let (_, ends, rest-is, _) = cut-integer known.args.text.now tail number known.scan-stage.result.0
+          known.scan-stage.result.1 text-is stops known.scan-stage.ensures.runs in
+    let after : known.split_at-front.result.1.now ≡ tail = known.split_at-front.ensures.rest ∙ rest-is in
+    elim known.after-if-digit_next-2.branch [
+      | inl way ↦ absurd (cc only (way.if-digit_next.is, known.digit_next.ensures.value (subst specs.Stops (sym after) stops)))
+      | inr way ↦ absurd (cc only (way.is_end.ensures.value, way.if-not-is_end.is, ends))
+    ]
+
+pub reader-number-returns-then-not-is_end-clause-other {𝓁} :
+    needs.reader-number-returns-then-not-is_end-clause-other-goal {𝓁}
+reader-number-returns-then-not-is_end-clause-other known number tail is-number stops text-is =
+    let (_, end, ran, ends, _) = is-number in
+    let (stage-is, rest-is, _) = cut known.args.text.now number tail known.scan-stage.result.0 end
+          known.scan-stage.result.1 text-is ran ends stops known.scan-stage.ensures.runs in
+    let after : known.split_at-front.result.1.now ≡ tail = known.split_at-front.ensures.rest ∙ rest-is in
+    elim known.after-if-digit_next-2.branch [
+      | inl way ↦ absurd (cc only (way.if-digit_next.is, known.digit_next.ensures.value (subst specs.Stops (sym after) stops)))
+      | inr way ↦ absurd (cc only (way.is_end.ensures.value, way.if-not-is_end.is, ends, stage-is))
+    ]
+
+pub reader-number-returns-else-from_utf8-clause-whole {𝓁} :
+    needs.reader-number-returns-else-from_utf8-clause-whole-goal {𝓁}
+reader-number-returns-else-from_utf8-clause-whole known number tail _ stops text-is =
+    let (_, _, _, front-is) = cut-integer known.args.text.now tail number known.scan-stage.result.0
+          known.scan-stage.result.1 text-is stops known.scan-stage.ensures.runs in
+    absurd (rw known.in-Err.is at known.from_utf8-read.ensures.value
+      (subst IsUtf8 (sym (known.split_at-front.ensures.front ∙ front-is)) (integer-utf8 number)))
+
+pub reader-number-returns-else-from_utf8-clause-other {𝓁} :
+    needs.reader-number-returns-else-from_utf8-clause-other-goal {𝓁}
+reader-number-returns-else-from_utf8-clause-other known number tail is-number stops text-is =
+    let (valid, end, ran, ends, _) = is-number in
+    let (_, _, front-is) = cut known.args.text.now number tail known.scan-stage.result.0 end
+          known.scan-stage.result.1 text-is ran ends stops known.scan-stage.ensures.runs in
+    absurd (rw known.in-Err.is at known.from_utf8-read.ensures.value
+      (subst IsUtf8 (sym (known.split_at-front.ensures.front ∙ front-is)) valid))
+
+pub reader-number-returns-in-Ok-clause-whole {𝓁} : needs.reader-number-returns-in-Ok-clause-whole-goal {𝓁}
+reader-number-returns-in-Ok-clause-whole known number tail in-range stops text-is =
+    let (_, _, rest-is, front-is) = cut-integer known.args.text.now tail number known.scan-stage.result.0
+          known.scan-stage.result.1 text-is stops known.scan-stage.ensures.runs in
+    let read-is : known.in-Ok.field-0.now ≡ decimal.of_integer number
+          = (rw known.in-Ok.is at known.from_utf8-read.ensures.value).1
+            ∙ known.split_at-front.ensures.front ∙ front-is in
+    let parsed = reads_integer known.parse.ensures.value number read-is in-range.0 in-range.1 in
+    (cc only (parsed, known.in-Ok-parse.is), known.split_at-front.ensures.rest ∙ rest-is)
+
+pub reader-number-returns-in-Ok-clause-other {𝓁} : needs.reader-number-returns-in-Ok-clause-other-goal {𝓁}
+reader-number-returns-in-Ok-clause-other known number tail is-number stops text-is =
+    let (_, end, ran, ends, unreadable) = is-number in
+    let (stage-is, _, front-is) = cut known.args.text.now number tail known.scan-stage.result.0 end
+          known.scan-stage.result.1 text-is ran ends stops known.scan-stage.ensures.runs in
+    let read-is : known.in-Ok.field-0.now ≡ number
+          = (rw known.in-Ok.is at known.from_utf8-read.ensures.value).1
+            ∙ known.split_at-front.ensures.front ∙ front-is in
+    let whole : is_whole end ≡ true = cc only (stage-is, known.is_whole.ensures.value, known.if-is_whole.is) in
+    let other : number ≢ [ 45, 48 ] = λ same. grind (with_elements, known.eq.ensures.value, known.if-not-eq.is, read-is, same) in
+    let reads = (known.parse.ensures.value known.in-Ok-parse.field-0).0 known.in-Ok-parse.is in
+    absurd (unreadable whole other known.in-Ok-parse.field-0
+      (subst (λ it. decimal.ReadsAsInteger (2 ^ 63 - 1) it known.in-Ok-parse.field-0) read-is reads))
+
+pub reader-number-returns-clause-whole {𝓁} : needs.reader-number-returns-clause-whole-goal {𝓁}
+reader-number-returns-clause-whole known number tail in-range stops text-is =
+    let (whole, _, _, front-is) = cut-integer known.args.text.now tail number known.scan-stage.result.0
+          known.scan-stage.result.1 text-is stops known.scan-stage.ensures.runs in
+    let read-is : known.in-Ok.field-0.now ≡ decimal.of_integer number
+          = (rw known.in-Ok.is at known.from_utf8-read.ensures.value).1
+            ∙ known.split_at-front.ensures.front ∙ front-is in
+    elim known.after-if-is_whole.branch [
+      | inl way ↦
+          let parsed = reads_integer way.parse.ensures.value number read-is in-range.0 in-range.1 in
+          absurd (cc only (parsed, way.in-Err-parse.is))
+      | inr way ↦ elim way.not-then-is_whole.branch [
+          | inl not ↦ absurd (cc only (known.is_whole.ensures.value, not.if-is_whole.is, whole))
+          | inr zero-way ↦ absurd (not-minus-zero number (sym read-is
+              ∙ grind (with_elements, zero-way.eq.ensures.value, zero-way.if-not-eq.is)))
+        ]
+    ]
+
+pub reader-number-returns-clause-other {𝓁} : needs.reader-number-returns-clause-other-goal {𝓁}
+reader-number-returns-clause-other known number tail is-number stops text-is =
+    let (_, end, ran, ends, _) = is-number in
+    let (_, rest-is, front-is) = cut known.args.text.now number tail known.scan-stage.result.0 end
+          known.scan-stage.result.1 text-is ran ends stops known.scan-stage.ensures.runs in
+    let read-is : known.in-Ok.field-0.now ≡ number
+          = (rw known.in-Ok.is at known.from_utf8-read.ensures.value).1
+            ∙ known.split_at-front.ensures.front ∙ front-is in
+    (ap types.Number (known.from.ensures.value ∙ read-is), known.split_at-front.ensures.rest ∙ rest-is)
+
+pub reader-number-returns-clause-fits {𝓁} : needs.reader-number-returns-clause-fits-goal {𝓁}
+reader-number-returns-clause-fits known room =
+    let (valid, same) = rw known.in-Ok.is at known.from_utf8-read.ensures.value in
+    let text-is = known.from.ensures.value ∙ same ∙ known.split_at-front.ensures.front in
+    let unreadable : is_whole known.scan-stage.result.0 ≡ true
+          → take known.scan-stage.result.1 known.args.text.now ≢ [ 45, 48 ]
+          → (number : ℤ)
+          → ¬ (decimal.ReadsAsInteger (2 ^ 63 - 1) (take known.scan-stage.result.1 known.args.text.now) number)
+          = λ whole other number reads. elim known.after-if-is_whole.branch [
+              | inl way ↦ cc only (way.in-Err-parse.is, (way.parse.ensures.value number).1
+                  (subst (λ it. decimal.ReadsAsInteger (2 ^ 63 - 1) it number)
+                    (sym (same ∙ known.split_at-front.ensures.front)) reads))
+              | inr way ↦ elim way.not-then-is_whole.branch [
+                  | inl not ↦ cc only (known.is_whole.ensures.value, not.if-is_whole.is, whole)
+                  | inr zero-way ↦ other (sym (same ∙ known.split_at-front.ensures.front)
+                      ∙ grind (with_elements, zero-way.eq.ensures.value, zero-way.if-not-eq.is))
+                ]
+            ] in
+    subst IsNumber (sym text-is) (
+      subst IsUtf8 known.split_at-front.ensures.front valid,
+      known.scan-stage.result.0,
+      run-front Start known.scan-stage.result.0 known.args.text.now known.scan-stage.result.1
+        known.scan-stage.ensures.within known.scan-stage.ensures.runs,
+      sym known.is_end.ensures.value ∙ known.if-not-is_end.is,
+      λ whole other number reads. unreadable whole other number reads)

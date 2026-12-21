@@ -8,7 +8,7 @@
 
 use crate::edit::Tx;
 use crate::error::CoreError;
-use crate::json::Value;
+use crate::json::{Value, sorted};
 use crate::load::ImportMode;
 use crate::model::{
     AgentSession, ItemLink, Lane, LinkKind, Module, PROJECT_COLORS, Priority, Project, TaskItem, TaskKind, TaskLabel,
@@ -120,7 +120,7 @@ fn read(state: &State, tool: &str, args: &Value) -> Result<Value, CoreError> {
         "export_data" => export_data(state, &args)?,
         other => return Err(invalid(format!("Unknown tool '{other}'."))),
     };
-    Ok(answer.sorted())
+    Ok(sorted(answer))
 }
 
 fn edit(tx: &mut Tx<'_>, tool: &str, args: &Value) -> Result<Value, CoreError> {
@@ -174,7 +174,7 @@ fn edit(tx: &mut Tx<'_>, tool: &str, args: &Value) -> Result<Value, CoreError> {
         }
         other => return Err(invalid(format!("Unknown tool '{other}'."))),
     };
-    Ok(answer.sorted())
+    Ok(sorted(answer))
 }
 
 fn invalid(message: String) -> CoreError {

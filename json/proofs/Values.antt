@@ -1,0 +1,183 @@
+-- What value a text starts with, by its first byte.
+from Prim.Native.Nat use suc, zero
+from Rattle.json.crate.proofs.Numbers use integer-runs, whole-ends
+from Rattle.json.crate.proofs.Texts use at-quote, escaped-append, line-space, skip-spaces, skip-to
+from Rattle.core.specs.Numbers.Decimal use of_integer
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.json.specs.Reading use
+    AllFit, FieldsFit, Fits, InRange, IsNumber, IsSpace, Stops, is_digit, is_e, is_end, is_space, is_whole, next, run, skip_space
+from Rattle.json.specs.Written use escaped, fields_from, items_from, quoted, written
+from Rattle.json.types use
+    Array, Bool as Boolean, Int, Null, Number, Object, Start, Text, Value, Value-list, Value-list-cons,
+    Value-list-nil, Value-Object-pair, Value-Object-pair-list, Value-Object-pair-list-cons,
+    Value-Object-pair-list-nil, Value-Object-pair-make, reader-Stage
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, refl, true, ℕ, ℤ, ⊤, ◌&&◌, ◌++◌, ◌+◌, ◌-◌,
+    ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from std.List use append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub is_numeric : ℕ → Bool
+is_numeric byte = eqb byte 45 || is_digit byte
+
+abbrev pub starts : Value → ℕ → Bool
+starts Null byte = eqb byte 110
+starts (Boolean it) byte = eqb byte (cond it 116 102)
+starts (Int _) byte = is_numeric byte
+starts (Number _) byte = is_numeric byte
+starts (Text _) byte = eqb byte 34
+starts (Array _) byte = eqb byte 91
+starts (Object _) byte = eqb byte 123
+
+number-first : (text : List ℕ) (stage : reader-Stage) → run Start text ≡ (stage, []) → is_end stage ≡ true
+    → (byte : ℕ) × (rest : List ℕ) × (text ≡ byte ∷ rest) × (is_numeric byte ≡ true)
+number-first [] stage ran ends = absurd (cc only (ran, ends))
+number-first (byte ∷ rest) stage ran ends = (byte, rest, refl, go (is_numeric byte) refl)
+  where
+    go : (it : Bool) → is_numeric byte ≡ it → is_numeric byte ≡ true
+    go true is = is
+    go false is =
+      let stuck : next Start byte ≡ None = grind only is in
+      absurd (cc only (ran, stuck))
+
+pub opens : (layout : Option ℕ) (room : ℕ) (it : Value) (tail : List ℕ) → Fits room it
+    → (byte : ℕ) × (rest : List ℕ) × (written layout it ++ tail ≡ byte ∷ rest) × (starts it byte ≡ true)
+opens _ _ Null _ _ = (110, _, refl, refl)
+opens _ _ (Boolean true) _ _ = (116, _, refl, refl)
+opens _ _ (Boolean false) _ _ = (102, _, refl, refl)
+opens _ _ (Int n) tail _ =
+  let (stage, ran, whole) = integer-runs n in
+  let (byte, rest, is, numeric) = number-first (of_integer n) stage ran (whole-ends stage whole) in
+  (byte, rest ++ tail, ap (λ it. it ++ tail) is, numeric)
+opens _ _ (Number t) tail (_, stage, ran, ends, _) =
+  let (byte, rest, is, numeric) = number-first t stage ran ends in
+  (byte, rest ++ tail, ap (λ it. it ++ tail) is, numeric)
+opens _ _ (Text _) _ _ = (34, _, refl, refl)
+opens _ _ (Array _) _ _ = (91, _, refl, refl)
+opens _ _ (Object _) _ _ = (123, _, refl, refl)
+
+solid : (it : Value) (byte : ℕ) → starts it byte ≡ true → is_space byte ≡ false
+solid Null byte is = grind
+solid (Boolean true) byte is = grind
+solid (Boolean false) byte is = grind
+solid (Int _) byte is = grind
+solid (Number _) byte is = grind
+solid (Text _) byte is = grind
+solid (Array _) byte is = grind
+solid (Object _) byte is = grind
+
+-- The first byte that isn't space is the value's.
+pub look : (layout : Option ℕ) (room : ℕ) (space : List ℕ) (it : Value) (tail text skipped : List ℕ)
+    → Fits room it → IsSpace space → text ≡ space ++ written layout it ++ tail → skipped ≡ skip_space text
+    → (skipped ≡ written layout it ++ tail)
+      × ((byte : ℕ) (rest : List ℕ) → skipped ≡ byte ∷ rest → starts it byte ≡ true)
+      × (skipped ≢ [])
+look layout room space it tail text skipped fits is-space text-is skipped-is =
+  let (byte, rest, opened, start) = opens layout room it tail fits in
+  let same : skipped ≡ byte ∷ rest = skipped-is ∙ skip-to space byte rest text is-space (solid it byte start)
+        (text-is ∙ append_assoc space (written layout it) tail ∙ ap (λ it. space ++ it) opened) in
+  (same ∙ sym opened,
+   (λ other _ is. ap (starts it) (cc only (is, same)) ∙ start),
+   (λ none. cc only (none, same)))
+
+-- ---- Which value it is
+
+pub is-null : (it : Value) → starts it 110 ≡ true → it ≡ Null
+is-null Null _ = refl
+is-null (Boolean true) start = absurd (cc only start)
+is-null (Boolean false) start = absurd (cc only start)
+is-null (Int n) start = absurd (cc only start)
+is-null (Number t) start = absurd (cc only start)
+is-null (Text t) start = absurd (cc only start)
+is-null (Array items) start = absurd (cc only start)
+is-null (Object fields) start = absurd (cc only start)
+
+pub is-true : (it : Value) → starts it 116 ≡ true → it ≡ Boolean true
+is-true Null start = absurd (cc only start)
+is-true (Boolean true) _ = refl
+is-true (Boolean false) start = absurd (cc only start)
+is-true (Int n) start = absurd (cc only start)
+is-true (Number t) start = absurd (cc only start)
+is-true (Text t) start = absurd (cc only start)
+is-true (Array items) start = absurd (cc only start)
+is-true (Object fields) start = absurd (cc only start)
+
+pub is-false : (it : Value) → starts it 102 ≡ true → it ≡ Boolean false
+is-false Null start = absurd (cc only start)
+is-false (Boolean true) start = absurd (cc only start)
+is-false (Boolean false) _ = refl
+is-false (Int n) start = absurd (cc only start)
+is-false (Number t) start = absurd (cc only start)
+is-false (Text t) start = absurd (cc only start)
+is-false (Array items) start = absurd (cc only start)
+is-false (Object fields) start = absurd (cc only start)
+
+pub is-text : (it : Value) → starts it 34 ≡ true → (t : List ℕ) × (it ≡ Text t)
+is-text Null start = absurd (cc only start)
+is-text (Boolean true) start = absurd (cc only start)
+is-text (Boolean false) start = absurd (cc only start)
+is-text (Int n) start = absurd (cc only start)
+is-text (Number t) start = absurd (cc only start)
+is-text (Text t) _ = (t, refl)
+is-text (Array items) start = absurd (cc only start)
+is-text (Object fields) start = absurd (cc only start)
+
+pub is-array : (it : Value) → starts it 91 ≡ true → (items : Value-list) × (it ≡ Array items)
+is-array Null start = absurd (cc only start)
+is-array (Boolean true) start = absurd (cc only start)
+is-array (Boolean false) start = absurd (cc only start)
+is-array (Int n) start = absurd (cc only start)
+is-array (Number t) start = absurd (cc only start)
+is-array (Text t) start = absurd (cc only start)
+is-array (Array items) _ = (items, refl)
+is-array (Object fields) start = absurd (cc only start)
+
+pub is-object : (it : Value) → starts it 123 ≡ true → (fields : Value-Object-pair-list) × (it ≡ Object fields)
+is-object Null start = absurd (cc only start)
+is-object (Boolean true) start = absurd (cc only start)
+is-object (Boolean false) start = absurd (cc only start)
+is-object (Int n) start = absurd (cc only start)
+is-object (Number t) start = absurd (cc only start)
+is-object (Text t) start = absurd (cc only start)
+is-object (Array items) start = absurd (cc only start)
+is-object (Object fields) _ = (fields, refl)
+
+pub is-number : (it : Value) (byte : ℕ) → starts it byte ≡ true → is_numeric byte ≡ true
+    → ((n : ℤ) × (it ≡ Int n)) ⊎ ((t : List ℕ) × (it ≡ Number t))
+is-number Null byte start numeric = absurd grind
+is-number (Boolean true) byte start numeric = absurd grind
+is-number (Boolean false) byte start numeric = absurd grind
+is-number (Int n) _ _ _ = inl (n, refl)
+is-number (Number t) _ _ _ = inr (t, refl)
+is-number (Text t) byte start numeric = absurd grind
+is-number (Array items) byte start numeric = absurd grind
+is-number (Object fields) byte start numeric = absurd grind
+
+pub is-any : (it : Value) (byte : ℕ) → starts it byte ≡ true
+    → byte ≢ 34 → byte ≢ 123 → byte ≢ 91 → is_numeric byte ≡ false → byte ≢ 110 → byte ≢ 116 → byte ≢ 102 → ⊥
+is-any Null byte start a b c d e f g = grind
+is-any (Boolean true) byte start a b c d e f g = grind
+is-any (Boolean false) byte start a b c d e f g = grind
+is-any (Int n) byte start a b c d e f g = grind
+is-any (Number t) byte start a b c d e f g = grind
+is-any (Text t) byte start a b c d e f g = grind
+is-any (Array items) byte start a b c d e f g = grind
+is-any (Object fields) byte start a b c d e f g = grind
+
+pub array-fits : (room : ℕ) (items : Value-list) → Fits room (Array items) → (room ≢ 0) × AllFit (room - 1) items
+array-fits zero _ fits = absurd fits
+array-fits (suc room) items fits = (λ none. omega none, subst (λ it. AllFit it items) omega fits)
+
+pub object-fits : (room : ℕ) (fields : Value-Object-pair-list) → Fits room (Object fields)
+    → (room ≢ 0) × FieldsFit (room - 1) fields
+object-fits zero _ fits = absurd fits
+object-fits (suc room) fields fits = (λ none. omega none, subst (λ it. FieldsFit it fields) omega fits)
+
+pub integer-fits : (room : ℕ) (n : ℤ) → Fits room (Int n) → InRange n
+integer-fits _ _ fits = fits
+
+pub number-fits : (room : ℕ) (t : List ℕ) → Fits room (Number t) → IsNumber t
+number-fits _ _ fits = fits
+
+pub text-fits : (room : ℕ) (t : List ℕ) → Fits room (Text t) → IsUtf8 t
+text-fits _ _ fits = fits

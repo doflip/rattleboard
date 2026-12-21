@@ -1,0 +1,77 @@
+-- The text of a JSON value, byte for byte.
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Numbers.Decimal use of_integer
+use Rattle.json.types as types
+from Rattle.json.types use
+    Array, Bool as Boolean, Int, Null, Number, Object, Text, Value, Value-list, Value-list-cons,
+    Value-list-nil, Value-Object-pair, Value-Object-pair-list, Value-Object-pair-list-cons,
+    Value-Object-pair-list-nil, Value-Object-pair-make
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, ltb, true, ℕ, ◌%◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌∷◌
+
+-- ---- Strings
+
+abbrev pub hex : ℕ → ℕ
+hex digit = cond (ltb digit 10) (48 + digit) (87 + digit)
+
+-- `\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t`, other control characters as `\u00..`, and the rest as it is.
+abbrev pub escape : ℕ → List ℕ
+escape byte =
+    cond (eqb byte 34) [ 92, 34 ] (
+    cond (eqb byte 92) [ 92, 92 ] (
+    cond (eqb byte 8) [ 92, 98 ] (
+    cond (eqb byte 12) [ 92, 102 ] (
+    cond (eqb byte 10) [ 92, 110 ] (
+    cond (eqb byte 13) [ 92, 114 ] (
+    cond (eqb byte 9) [ 92, 116 ] (
+    cond (ltb byte 32) [ 92, 117, 48, 48, hex (byte / 16), hex (byte % 16) ] [ byte ])))))))
+
+abbrev pub escaped : List ℕ → List ℕ
+escaped [] = []
+escaped (byte ∷ rest) = escape byte ++ escaped rest
+
+abbrev pub quoted : List ℕ → List ℕ
+quoted text = 34 ∷ escaped text ++ [ 34 ]
+
+-- ---- Layout: `None` is all on one line, and `Some depth` starts lines with two spaces for each level.
+
+abbrev pub deeper : Option ℕ → Option ℕ
+deeper None = None
+deeper (Some depth) = Some (cond (ltb depth 18446744073709551615) (depth + 1) depth)
+
+abbrev pub indent : ℕ → List ℕ
+indent zero = []
+indent (suc depth) = 32 ∷ 32 ∷ indent depth
+
+abbrev pub line : Option ℕ → List ℕ
+line None = []
+line (Some depth) = 10 ∷ indent depth
+
+abbrev pub colon : Option ℕ → List ℕ
+colon None = [ 58 ]
+colon (Some _) = [ 58, 32 ]
+
+-- ---- Values. `items_from` is what follows the `[`, or an item of the array.
+
+abbrev mutual
+  pub written : Option ℕ → Value → List ℕ
+  written _ Null = [ 110, 117, 108, 108 ]
+  written _ (Boolean it) = cond it [ 116, 114, 117, 101 ] [ 102, 97, 108, 115, 101 ]
+  written _ (Int number) = of_integer number
+  written _ (Number text) = text
+  written _ (Text text) = quoted text
+  written layout (Array items) = 91 ∷ items_from layout true items
+  written layout (Object fields) = 123 ∷ fields_from layout true fields
+
+  pub items_from : Option ℕ → (first : Bool) → Value-list → List ℕ
+  items_from layout first Value-list-nil = cond first [] (line layout) ++ [ 93 ]
+  items_from layout first (Value-list-cons item rest) =
+      cond first [] [ 44 ] ++ line (deeper layout) ++ written (deeper layout) item ++ items_from layout false rest
+
+  pub fields_from : Option ℕ → (first : Bool) → Value-Object-pair-list → List ℕ
+  fields_from layout first Value-Object-pair-list-nil = cond first [] (line layout) ++ [ 125 ]
+  fields_from layout first (Value-Object-pair-list-cons field rest) =
+      cond first [] [ 44 ] ++ line (deeper layout) ++ field_of layout field ++ fields_from layout false rest
+
+  pub field_of : Option ℕ → Value-Object-pair → List ℕ
+  field_of layout (Value-Object-pair-make name value) = quoted name ++ colon layout ++ written (deeper layout) value
