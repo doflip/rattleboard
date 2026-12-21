@@ -2,7 +2,7 @@
 
 use gtk::prelude::*;
 use gtk4 as gtk;
-use openboard_core::{AgentSession, Lane, Module, TaskItem, TaskLabel};
+use openboard_core::{AgentSession, ItemLink, Lane, Module, TaskItem, TaskLabel};
 
 use crate::A;
 use crate::ui::{self, Glyph, Rgb};
@@ -16,6 +16,9 @@ struct What {
     modules: Vec<Module>,
     key: String,
     history: bool,
+    /// Links aren't part of the item: one added or removed has to redraw the panel too.
+    links: Result<Vec<ItemLink>, String>,
+    blocked: bool,
 }
 
 pub struct Key {
@@ -26,6 +29,22 @@ pub struct Key {
     agent: (String, AgentSession),
     agent_slot: gtk::Box,
 }
+
+/// History entries the core can set back (`restore_change`), as the Mac app offers.
+const RESTORABLE: [&str; 12] = [
+    "title",
+    "notes",
+    "status",
+    "type",
+    "priority",
+    "due date",
+    "module",
+    "labels",
+    "cycle",
+    "commit ID",
+    "archived",
+    "restored",
+];
 
 /// The Agent row, or nothing when no agent ever held the item.
 fn fill_agent(app: &A, slot: &gtk::Box, task: &TaskItem) {
@@ -116,6 +135,8 @@ pub fn build(app: &A) {
             modules: s.modules.clone(),
             key: s.projects.iter().find(|p| p.id == s.pid).map(|p| p.key.clone()).unwrap_or_default(),
             history: s.history_tab,
+            links: app.store.item_links(Some(task.id.clone())).map_err(|error| error.to_string()),
+            blocked: s.blocked.contains(&task.id),
         };
         (what, title, notes, agent)
     };
@@ -226,7 +247,20 @@ pub fn build(app: &A) {
             if let Some(first) = field.get_mut(..1) {
                 first.make_ascii_uppercase();
             }
-            entry.append(&ui::lbl(&field, "strong"));
+            let head = ui::hbox(6);
+            let name = ui::lbl(&field, "strong");
+            name.set_hexpand(true);
+            head.append(&name);
+            if change.seq > 0 && RESTORABLE.contains(&change.field.as_str()) {
+                let (a, entry_id) = (app.clone(), format!("t{}", change.seq));
+                let tip = "Set this value again, as a new change";
+                head.append(&ui::button(&ui::glyph(ui::Glyph::Icon("back"), 12), "bare", tip, move || {
+                    if a.act(a.store.restore_change(entry_id.clone())).is_some() {
+                        a.refresh();
+                    }
+                }));
+            }
+            entry.append(&head);
             let text = match (change.old_value.is_empty(), change.new_value.is_empty()) {
                 (true, _) => change.new_value.clone(),
                 (false, true) => format!("{} removed", change.old_value),
@@ -352,6 +386,7 @@ pub fn build(app: &A) {
         }
         fill_agent(app, &agent_slot, &task);
         body.append(&agent_slot);
+        body.append(&crate::links::section(app, &task, &what.links));
 
         let notes_title = ui::lbl("Notes", "strong small");
         notes_title.set_margin_top(8);

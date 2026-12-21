@@ -55,6 +55,12 @@ to `rattleboard serve`. Differences from the original:
   folder, and a task's panel has its commit: choose one of the newest 50 or enter any ID, read it, copy its ID, open it
   on GitHub, or unlink it. Ctrl Alt O opens the selected task's commit and Ctrl Alt C copies its ID. The Mac's settings
   "Open commits in" and "Show commit date" are left out, and so is the commit field in the New work item form.
+- Links between work items, also from the Mac only (`apps/gtk/src/links.rs`). A task's panel lists what it blocks, is
+  blocked by and relates to, and its evidence; Ctrl L or the + adds one, to an open item of any project or a URL or
+  path. Cards of items an unfinished item blocks have a red Blocked mark. Red chips stay red on glass cards, which
+  they don't in OpenBoard's Linux app.
+- Restoring a History entry, as on the Mac: the arrow on an entry sets the value it set again, as a new change
+  (`restore_change`). Entries for links, the agent and creation have none.
 
 ## The GPUI experiment
 

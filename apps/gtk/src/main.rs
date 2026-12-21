@@ -8,6 +8,7 @@ mod assets;
 mod commits;
 mod dialogs;
 mod icons;
+mod links;
 mod markdown;
 mod pages;
 mod panel;
@@ -16,7 +17,7 @@ mod sidebar;
 mod ui;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -82,6 +83,8 @@ pub struct State {
     pub labels: Vec<TaskLabel>,
     pub modules: Vec<Module>,
     pub pins: Vec<Pin>,
+    /// Open work items, of every project, that an unfinished item blocks.
+    pub blocked: HashSet<String>,
     pub selected: Option<String>,
     pub history_tab: bool,
     pub sidebar: bool,
@@ -236,6 +239,7 @@ impl App {
         s.labels = self.store.labels(pid.clone()).unwrap_or_default();
         s.modules = self.store.modules(pid.clone()).unwrap_or_default();
         s.pins = self.store.pins(pid).unwrap_or_default();
+        s.blocked = self.store.blocked_task_ids(None).unwrap_or_default().into_iter().collect();
         s.version = self.store.data_version().unwrap_or(0);
         if let Some(id) = &s.selected
             && !s.tasks.iter().any(|t| &t.id == id)
@@ -596,6 +600,7 @@ fn build(application: &gtk::Application) {
             ("i", true, true, false) => dialogs::import(&a),
             ("o", true, false, true) => commits::open_selected(&a),
             ("c", true, false, true) => commits::copy_selected(&a),
+            ("l", true, false, false) if a.st.borrow().selected.is_some() => links::add_selected(&a),
             ("bracketright", true, false, false) => a.move_selected(1),
             ("bracketleft", true, false, false) => a.move_selected(-1),
             ("Return", true, false, false) => a.done_selected(),
