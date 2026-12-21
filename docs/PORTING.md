@@ -35,10 +35,19 @@ Reference: `vendor/openboard/core` (~18k lines of Rust). Target: `core/` (`board
 - `search_tasks` works inside a batch. OpenBoard fails there ("cannot start a transaction").
 - Errors about an import or export file name the file.
 
-## What to prove first
+## What is proved
 
-Start everything `proved = False` (Rust dialect). Good first targets for contracts:
-1. **Claims:** a work item has at most one holder; `claim` fails if another agent holds it.
+A proved crate can't depend on an unproved one, so the rules worth proving go in small crates of their own that
+`core/` calls. `core/` and `cli/` stay `proved = False`.
+
+1. **Claims: done**, in `claims/`. The code answers as `specs/Rules.antt` says. Over any number of requests, a held
+   task doesn't change for sessions that don't have its key (`holder_stays`), and the first to claim a free task keeps
+   it (`first_keeps`), both in `proofs/Holding.antt`. They leave out what is allowed on purpose: `force`, finishing or
+   archiving the task, and changes from the command line that show no key. Not proved: that `core/src/edit.rt` does
+   what the model in `specs/Task.antt` does, that the file lock lets one process write at a time, and claims without a
+   key, from old export files.
+
+Next:
 2. **Ids:** item numbers within a project are unique and strictly increasing.
 3. **JSON:** `parse(write(x)) == x` for the export format.
 4. **Log replay:** replaying the log reproduces the snapshot.

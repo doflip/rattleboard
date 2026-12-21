@@ -1,0 +1,72 @@
+-- What the rules mean for a task: while a session holds it, no one else can take, change or end that
+-- claim, however many requests they make.
+from RattleGenerated.Prelude use Bool, List, [], cond, false, refl, true, ℕ, ◌&&◌, ◌∷◌, ◌≡◌, ◌≢◌
+from std.Path use sym
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.claims.specs use change, claim, holds, same
+from Rattle.claims.specs.Task use
+    Request, Stranger, Strangers, Task, changed, changes, claims, finishes, releases, run, step
+from Rattle.claims.types use OtherAgent, OtherSession, Refused, Resumed, Working
+
+pub text_eq-same : (xs ys : List ℕ) → text_eq xs ys ≡ same xs ys
+text_eq-same [] [] = refl
+text_eq-same [] (_ ∷ _) = refl
+text_eq-same (_ ∷ _) [] = refl
+text_eq-same (_ ∷ xs) (_ ∷ ys) = grind only (text_eq-same xs ys)
+
+-- Different texts compare as different, and only those.
+pub same-true : (xs ys : List ℕ) → same xs ys ≡ true → xs ≡ ys
+same-true [] [] _ = refl
+same-true [] (_ ∷ _) e = grind
+same-true (_ ∷ _) [] e = grind
+same-true (x ∷ xs) (y ∷ ys) e = grind (same-true xs ys)
+
+pub same-false : (xs ys : List ℕ) → xs ≢ ys → same xs ys ≡ false
+same-false xs ys differ = grind (same-true xs ys)
+
+-- Whoever claims a held task without its key is refused, unless they force it.
+pub stranger_refused : (task : Task) (agent given : List ℕ) → holds task.session ≡ true → task.key ≢ []
+    → given ≢ task.key → claim task.session task.agent task.key agent given false ≡ Refused
+stranger_refused task agent given held has_key other =
+  rw (held, same-false task.key [] has_key, same-false task.key given (λ e. other (sym e)))
+    (either (same task.agent agent))
+  where
+    either : (b : Bool) → cond (b && false) Resumed Refused ≡ Refused
+    either true = refl
+    either false = refl
+
+-- A change is refused too, whatever it was going to write.
+stranger_changes_nothing : (task new : Task) (agent given : List ℕ) → task.key ≢ [] → given ≢ task.key
+    → given ≢ [] → changed task new (change task.agent task.key agent given) ≡ task
+stranger_changes_nothing task new agent given has_key other shown =
+  rw (same-false given [] shown, same-false task.key [] has_key, same-false task.key given (λ e. other (sym e)))
+    (either (cond (same agent []) true (same task.agent agent)))
+  where
+    either : (b : Bool) → changed task new (cond b OtherSession OtherAgent) ≡ task
+    either true = refl
+    either false = refl
+
+-- One request from a stranger leaves the task as it is.
+pub stays : (task : Task) (request : Request) → holds task.session ≡ true → task.key ≢ []
+    → Stranger task.key request → step task request ≡ task
+stays task (claims agent given fresh force) held has_key (other, unforced) =
+  rw (unforced, stranger_refused task agent given held has_key other) refl
+stays task (changes agent given session) held has_key (other, shown) =
+  rw held (stranger_changes_nothing task _ agent given has_key other shown)
+stays task (releases agent given) held has_key (other, shown) =
+  rw held (stranger_changes_nothing task _ agent given has_key other shown)
+stays task finishes _ _ ended = absurd ended
+
+-- And so do any number of them.
+pub holder_stays : (task : Task) (requests : List Request) → holds task.session ≡ true → task.key ≢ []
+    → Strangers task.key requests → run task requests ≡ task
+holder_stays _ [] _ _ _ = refl
+holder_stays task (request ∷ rest) held has_key (first, others) =
+  rw (stays task request held has_key first) (holder_stays task rest held has_key others)
+
+-- So the first session to claim a free task has it until it lets go, however many others try.
+pub first_keeps : (task : Task) (agent fresh : List ℕ) (requests : List Request) → holds task.session ≡ false
+    → fresh ≢ [] → Strangers fresh requests
+    → run task (claims agent [] fresh false ∷ requests) ≡ record { session = Working; agent = agent; key = fresh }
+first_keeps task agent fresh requests free has_key others =
+  rw free (holder_stays (record { session = Working; agent = agent; key = fresh }) requests refl has_key others)

@@ -1,0 +1,34 @@
+-- The rules for claims. Names and keys are lists of bytes, and an empty one means none.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, [], cond, eqb, false, true, ℕ, ◌&&◌, ◌∷◌
+from Rattle.claims.types use
+    Allowed, Blocked, Changing, Claiming, Idle, None, OtherAgent, OtherSession, Refused, Resumed, Session, Taken,
+    Working
+
+abbrev pub holds : Session → Bool
+holds None = false
+holds Working = true
+holds Blocked = true
+holds Idle = false
+
+abbrev pub same : List ℕ → List ℕ → Bool
+same [] [] = true
+same [] (_ ∷ _) = false
+same (_ ∷ _) [] = false
+same (x ∷ xs) (y ∷ ys) = eqb x y && same xs ys
+
+-- Whether showing `given` proves that a claim with this key is one's own.
+abbrev pub opens : List ℕ → List ℕ → Bool
+opens key given = cond (same key []) true (same key given)
+
+abbrev pub claim : Session → List ℕ → List ℕ → List ℕ → List ℕ → Bool → Claiming
+claim session holder key agent given force =
+  cond (holds session)
+    (cond (same holder agent && opens key given) Resumed (cond force Taken Refused))
+    Taken
+
+abbrev pub change : List ℕ → List ℕ → List ℕ → List ℕ → Changing
+change holder key agent given =
+  cond (cond (same agent []) true (same holder agent))
+    (cond (cond (same given []) true (opens key given)) Allowed OtherSession)
+    OtherAgent

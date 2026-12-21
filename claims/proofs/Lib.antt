@@ -1,0 +1,13 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Holding
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+from Rattle.claims.crate.needs use same-returns-goal
+from Rattle.claims.crate.proofs.Holding use text_eq-same
+from std.Path use ◌∙◌
+
+pub same-returns {𝓁} : same-returns-goal {𝓁}
+same-returns known = known.eq.ensures.value ∙ text_eq-same known.args.a.now known.args.b.now

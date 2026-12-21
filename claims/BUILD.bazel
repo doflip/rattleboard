@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Who may take, change or hand back a claim on a task. Proved: see specs/ for what it promises.
+rattle_library(
+    name = "claims",
+    visibility = ["//visibility:public"],
+)

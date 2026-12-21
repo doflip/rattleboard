@@ -5,6 +5,8 @@ use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::fs::File;
 use std::io::Read;
 
+use claims::{Changing, Claiming};
+
 use crate::clock::Clock;
 use crate::error::CoreError;
 use crate::json::{Json, Value};
@@ -805,9 +807,11 @@ impl<'a> Tx<'a> {
         if task.status == TaskStatus::Done {
             return Err(CoreError::invalid(format!("{name} is done. Move it back to a lane before claiming it.")));
         }
-        let held = task.agent_session.holds();
-        let own = held && task.agent == agent && holds_key(&task, claim.as_deref());
-        if held && !own && !force {
+        let shown = claim.as_deref().unwrap_or("");
+        let answer =
+            claims::claim(session_of(&task), task.agent.as_str(), task.agent_claim.as_str(), agent.as_str(), shown, force);
+        let own = matches!(answer, Claiming::Resumed);
+        if matches!(answer, Claiming::Refused) {
             let holder = if task.agent == agent { format!("another {agent} session") } else { task.agent.clone() };
             return Err(CoreError::invalid(format!(
                 "{name} is held by {holder} ({}). Pick another task, or pass force to take it over.",
@@ -881,18 +885,17 @@ impl<'a> Tx<'a> {
     /// the same agent. Each check applies only when its value is given.
     fn check_holder(&self, task: &TaskItem, agent: Option<&str>, claim: Option<&str>) -> Result<(), CoreError> {
         let name = self.state.task_name(task);
-        if let Some(agent) = agent {
-            if agent != task.agent.as_str() {
-                return Err(CoreError::invalid(format!("{name} is held by {}, not {agent}.", task.agent)));
+        let agent = agent.unwrap_or("");
+        match claims::change(task.agent.as_str(), task.agent_claim.as_str(), agent, claim.unwrap_or("")) {
+            Changing::Allowed => Ok(()),
+            Changing::OtherAgent => {
+                Err(CoreError::invalid(format!("{name} is held by {}, not {agent}.", task.agent)))
             }
-        }
-        if claim.is_some() && !holds_key(task, claim) {
-            return Err(CoreError::invalid(format!(
+            Changing::OtherSession => Err(CoreError::invalid(format!(
                 "{name} is held by another {} session: pass the claim that claim_task returned.",
                 task.agent
-            )));
+            ))),
         }
-        Ok(())
     }
 
     /// Writes who holds the task and records the change in its history.
@@ -1208,9 +1211,14 @@ fn next_order(highest: Option<i64>) -> i64 {
     highest.unwrap_or(0) + 1
 }
 
-/// Whether `claim` is the key of the claim on `task`. A claim with no key belongs to its agent.
-fn holds_key(task: &TaskItem, claim: Option<&str>) -> bool {
-    task.agent_claim.is_empty() || claim == Some(task.agent_claim.as_str())
+/// The task's session, for the proved rules in `claims`.
+fn session_of(task: &TaskItem) -> claims::Session {
+    match task.agent_session {
+        AgentSession::None => claims::Session::None,
+        AgentSession::Working => claims::Session::Working,
+        AgentSession::Blocked => claims::Session::Blocked,
+        AgentSession::Idle => claims::Session::Idle,
+    }
 }
 
 fn checked_holder(agent: Option<&str>, claim: Option<&str>) -> Result<(Option<String>, Option<String>), CoreError> {
