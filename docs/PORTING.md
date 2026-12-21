@@ -10,16 +10,16 @@ Reference: `vendor/openboard/core` (~18k lines of Rust). Target: `core/` (`board
   `~/.local/share/Rattleboard/`. History falls out of the log for free.
 - **No serde/uuid/thiserror.** Write a small JSON reader/writer in `core/`; ids from `/dev/urandom`.
 - **No GUI, no FFI.** `ffi.rs` (uniffi bindings) and the Swift/C#/Linux apps are dropped.
-- **Interop:** `export`/`import` must speak OpenBoard's JSON export format 10, so data moves
+- **Interop:** `export`/`import` must speak OpenBoard's JSON export: write format 14, read 1-14, so data moves
   both ways with the real app.
 
 ## Modules, in build order
 
 | OpenBoard | Rattleboard | Notes |
 |---|---|---|
-| `model.rs`, `error.rs`, `clock.rs` | `core/src/model.rt` | Projects, work items (`WEB-12`), types, priorities, labels, modules |
+| `model.rs`, `error.rs`, `clock.rs` | `core/src/{json,model,error,clock}.rt` | **Done.** Projects, work items (`WEB-12`), types, priorities, labels, modules |
 | `db.rs`, `store.rs` | `core/src/store.rt` | Log + snapshot store; file lock for concurrent agents |
-| `transfer.rs`, `restore.rs` | `core/src/transfer.rt` | JSON export/import (format 10), restore a change |
+| `transfer.rs`, `restore.rs` | `core/src/transfer.rt` | File reading, checks and writing **done**. Left for the store: loading it (unknown projects, themes, claims), restore a change |
 | `search.rs` | `core/src/search.rt` | Words in any order over titles, ids, notes, labels, modules |
 | `cli.rs`, `bin/` | `cli/src/main.rt` | Same subcommands as `openboard` (see `vendor/openboard/AGENTS.md#command`) |
 | `agent.rs` | `cli/src/mcp.rt` | Stdio JSON-RPC MCP: list_projects, list_tasks, next_task, get_task, search_tasks, create_task(s), create_label, create_module, update_task, claim/release_task, archive/restore_task, link/unlink_task, get_history, restore_change, set_project_repository |

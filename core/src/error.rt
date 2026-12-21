@@ -1,0 +1,34 @@
+use std::fmt;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoreError {
+    Storage { message: String },
+    NotFound { id: String },
+    InvalidInput { message: String },
+    Import { message: String },
+}
+
+impl CoreError {
+    pub fn invalid(message: String) -> CoreError {
+        CoreError::InvalidInput { message }
+    }
+
+    pub fn import(message: String) -> CoreError {
+        CoreError::Import { message }
+    }
+
+    pub fn not_found(id: &str) -> CoreError {
+        CoreError::NotFound { id: id.to_string() }
+    }
+}
+
+impl fmt::Display for CoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CoreError::Storage { message }
+            | CoreError::InvalidInput { message }
+            | CoreError::Import { message } => write!(f, "{message}"),
+            CoreError::NotFound { id } => write!(f, "Nothing found with id {id}."),
+        }
+    }
+}
