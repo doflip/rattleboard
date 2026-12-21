@@ -556,31 +556,37 @@ impl<'a> Tx<'a> {
     }
 
     /// Hands out the project's next task number and advances the counter.
-    pub fn take_task_number(&mut self, project_id: &str) -> i64 {
-        let number = self.next_number(project_id);
-        self.put(Row::Counter(Counter { project_id: project_id.to_string(), next_number: number + 1 }));
-        number
+    pub fn take_task_number(&mut self, project_id: &str) -> Result<i64, CoreError> {
+        let next = self.next_number(project_id);
+        let Some(number) = numbers::take(next) else {
+            return Err(CoreError::invalid("This project has no task numbers left.".to_string()));
+        };
+        self.set_next_number(project_id, numbers::pass(next, number));
+        Ok(number as i64)
     }
 
-    fn next_number(&self, project_id: &str) -> i64 {
+    fn next_number(&self, project_id: &str) -> u64 {
         match self.state.counters.get(project_id) {
-            Some(counter) => counter.next_number,
+            Some(counter) => u64::try_from(counter.next_number).unwrap_or(1),
             None => 1,
         }
     }
 
+    /// `next` is at most `numbers::END`, the largest `i64`.
+    fn set_next_number(&mut self, project_id: &str, next: u64) {
+        self.put(Row::Counter(Counter { project_id: project_id.to_string(), next_number: next as i64 }));
+    }
+
     /// Keeps the counter above every number in use, after an import.
     pub fn sync_next_number(&mut self, project_id: &str) {
-        let highest = self
+        let used: Vec<u64> = self
             .state
             .tasks
             .values()
             .filter(|row| row.project_id.as_str() == project_id)
-            .map(|row| row.number)
-            .max()
-            .unwrap_or(0);
-        let next_number = self.next_number(project_id).max(highest.saturating_add(1));
-        self.put(Row::Counter(Counter { project_id: project_id.to_string(), next_number }));
+            .filter_map(|row| u64::try_from(row.number).ok())
+            .collect();
+        self.set_next_number(project_id, numbers::pass_all(self.next_number(project_id), &used));
     }
 
     /// Adds a task to the top or the bottom of `lane_id` and gives it the project's next number.
@@ -590,7 +596,7 @@ impl<'a> Tx<'a> {
         let mut order = self.state.task_ids_in_lane(&lane.id);
         let task = TaskItem {
             id: new_id()?,
-            number: self.take_task_number(&lane.project_id),
+            number: self.take_task_number(&lane.project_id)?,
             project_id: lane.project_id,
             lane_id: lane.id,
             title,

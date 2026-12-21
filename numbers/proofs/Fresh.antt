@@ -1,0 +1,100 @@
+-- What the rules mean for a project: a new task's number is one that no task there ever had, however
+-- many tasks were added, deleted and imported before.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], cond, inl, inr, ltb, refl, ℕ, ⊤, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.numbers.specs use pass, pass_all, take
+from Rattle.numbers.specs.Project use
+    Below, Event, Project, Rising, Unseen, added, adds, imports, new, run, step
+from Rattle.numbers.types use END
+
+-- A counter that hasn't run out is above every number in the list.
+abbrev pub Good : ℕ → List ℕ → Type 0
+Good next seen = next < END → Below next seen
+
+pub below-more : (a b : ℕ) (numbers : List ℕ) → a ≤ b → Below a numbers → Below b numbers
+below-more _ _ [] _ _ = tt
+below-more a b (_ ∷ rest) more (first, others) = (omega, below-more a b rest more others)
+
+pub below-append : (bound : ℕ) (xs ys : List ℕ) → Below bound xs → Below bound ys → Below bound (xs ++ ys)
+below-append _ [] _ _ below = below
+below-append bound (_ ∷ xs) ys (first, others) below = (first, below-append bound xs ys others below)
+
+pub below-unseen : (number : ℕ) (numbers : List ℕ) → Below number numbers → Unseen number numbers
+below-unseen _ [] _ = tt
+below-unseen number (_ ∷ rest) (first, others) = ((λ same. absurd omega), below-unseen number rest others)
+
+-- The counter passes the number used and never goes back.
+pub pass-above : (next used : ℕ) → pass next used < END → (next ≤ pass next used) × (used < pass next used)
+pass-above next used left = grind
+
+pub pass_all-above : (next : ℕ) (used : List ℕ) → pass_all next used < END
+    → (next ≤ pass_all next used) × Below (pass_all next used) used
+pass_all-above _ [] _ = (omega, tt)
+pass_all-above next (number ∷ rest) left =
+  let later : (pass next number ≤ pass_all (pass next number) rest) × Below (pass_all (pass next number) rest) rest
+        = pass_all-above (pass next number) rest left in
+  let first : (next ≤ pass next number) × (number < pass next number)
+        = pass-above next number (omega (later.0, left)) in
+  (omega (first.0, later.0), (omega (first.1, later.0), later.1))
+
+good-pass : (next used : ℕ) (seen : List ℕ) → Good next seen → Good (pass next used) (used ∷ seen)
+good-pass next used seen good left =
+  let above : (next ≤ pass next used) × (used < pass next used) = pass-above next used left in
+  (above.1, below-more next (pass next used) seen above.0 (good (omega (above.0, left))))
+
+good-pass_all : (next : ℕ) (used seen : List ℕ) → Good next seen → Good (pass_all next used) seen
+good-pass_all next used seen good left =
+  let above : (next ≤ pass_all next used) × Below (pass_all next used) used = pass_all-above next used left in
+  below-more next (pass_all next used) seen above.0 (good (omega (above.0, left)))
+
+-- What holds for a project at any time.
+pub record Sound (project : Project) : Type 0 where
+  pub seen : Good project.next project.seen
+  pub given : Good project.next project.given
+  pub rising : Rising project.given
+
+pub take-some : (next number : ℕ) → take next ≡ Some number → (number ≡ next) × (next < END)
+take-some next number taken = grind
+
+sound-added : (project : Project) (number : Option ℕ) → take project.next ≡ number → Sound project
+    → Sound (added project number)
+sound-added _ None _ sound = sound
+sound-added project (Some number) taken sound =
+  let known : (number ≡ project.next) × (project.next < END) = take-some project.next number taken in
+  record {
+    seen = good-pass project.next number project.seen sound.seen;
+    given = good-pass project.next number project.given sound.given;
+    rising = (rw known.0 (sound.given known.1), sound.rising);
+  }
+
+pub sound-step : (project : Project) (event : Event) → Sound project → Sound (step project event)
+sound-step project adds sound = sound-added project (take project.next) refl sound
+sound-step project (imports numbers) sound = record {
+  seen = λ left. below-append (pass_all project.next numbers) numbers project.seen
+    ((pass_all-above project.next numbers left).1)
+    (good-pass_all project.next numbers project.seen sound.seen left);
+  given = good-pass_all project.next numbers project.given sound.given;
+  rising = sound.rising;
+}
+
+pub sound-run : (project : Project) (events : List Event) → Sound project → Sound (run project events)
+sound-run _ [] sound = sound
+sound-run project (event ∷ rest) sound = sound-run (step project event) rest (sound-step project event sound)
+
+pub sound-new : Sound new
+sound-new = record { seen = λ _. tt; given = λ _. tt; rising = tt }
+
+-- The number a new task gets is one that no task of the project ever had: none that was added, none
+-- that came with an import, and none that is deleted by now.
+pub never_reused : (events : List Event) (number : ℕ) → take (run new events).next ≡ Some number
+    → Unseen number (run new events).seen
+never_reused events number taken =
+  let known : (number ≡ (run new events).next) × ((run new events).next < END)
+        = take-some (run new events).next number taken in
+  below-unseen number (run new events).seen
+    (rw known.0 ((sound-run new events sound-new).seen known.1))
+
+-- New tasks get larger and larger numbers.
+pub always_rising : (events : List Event) → Rising (run new events).given
+always_rising events = (sound-run new events sound-new).rising

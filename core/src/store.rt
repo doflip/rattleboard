@@ -206,10 +206,31 @@ mod tests {
         let mut reopened = Store::open(&path).unwrap();
         assert_eq!(*reopened.read().unwrap(), before);
         // Shorter than the leftover, which has to go entirely.
-        reopened.write(|tx| Ok(tx.take_task_number("p"))).unwrap();
+        reopened.write(|tx| tx.take_task_number("p")).unwrap();
         let after = reopened.read().unwrap().clone();
         assert_eq!(*Store::open(&path).unwrap().read().unwrap(), after);
         assert_eq!(*store.read().unwrap(), after);
+    }
+
+    #[test]
+    fn task_numbers_stay_unused_until_they_run_out() {
+        let path = board("numbers");
+        let mut store = Store::open(&path).unwrap();
+        let lane = todo(&mut store);
+        let first = store.write(|tx| tx.create_task(&lane, "First", false)).unwrap();
+        let second = store.write(|tx| tx.create_task(&lane, "Second", false)).unwrap();
+        store.write(|tx| tx.delete_task(&second.id)).unwrap();
+        let third = store.write(|tx| tx.create_task(&lane, "Third", false)).unwrap();
+        assert_eq!((first.number, second.number, third.number), (1, 2, 3));
+        // As after an import of a file with a number like this.
+        let bring = |number: i64| TaskItem { number, ..third.clone() };
+        store.write(|tx| { tx.save_task(&bring(i64::MAX - 2)); Ok(tx.sync_next_number(&third.project_id)) }).unwrap();
+        let last = store.write(|tx| tx.create_task(&lane, "Last", false)).unwrap();
+        assert_eq!(last.number, i64::MAX - 1);
+        let before = store.read().unwrap().clone();
+        let refused = store.write(|tx| tx.create_task(&lane, "Too many", false)).unwrap_err();
+        assert_eq!(refused.to_string(), "This project has no task numbers left.");
+        assert_eq!(*store.read().unwrap(), before);
     }
 
     #[test]

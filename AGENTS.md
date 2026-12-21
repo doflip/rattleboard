@@ -9,6 +9,7 @@ No GUI: Rattle only targets Linux executables.
 |---|---|
 | `core/` | `board` crate: model, store, history, claims, search, agent tools |
 | `claims/` | Who may take, change or end a claim. Proved: `specs/` has the rules, `proofs/` the theorems |
+| `numbers/` | Which number a new task gets. Proved, laid out like `claims/` |
 | `cli/` | `rattleboard` binary; `rattleboard mcp` is the stdio MCP server |
 | `vendor/openboard/` | Reference implementation (Rust). Read-only. |
 | `vendor/rattle/` | Compiler, std library, skills. Read-only. |
@@ -26,7 +27,7 @@ No GUI: Rattle only targets Linux executables.
 ## Building
 
 - Fast loop, no proofs: `vendor/rattle/rattle/build/rattle build --unproved` (supports `--watch`).
-- Proofs: `bazel run //claims:claims.dev` while editing; only `bazel build //claims` gives a verdict.
+- Proofs: `bazel run //claims:claims.dev` while editing; only `bazel build //claims` gives a verdict. The same for `numbers`.
 - Tests: `bazel test //core:board_test //cli:rattleboard_test`.
 - Full: `bazel build //cli:rattleboard` (Bazelisk via mise). Crates start `proved = False`;
   turn proofs on per crate as contracts land.

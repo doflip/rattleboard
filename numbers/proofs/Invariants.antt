@@ -1,0 +1,10 @@
+from RattleGenerated.Prelude use ThisTarget, ◌≡◌
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.numbers.crate.given use pass_all-given
+from Rattle.numbers.specs use pass_all as specs-pass_all
+
+abbrev pub pass_all {𝓁} : pass_all-given {𝓁, _}
+pass_all = record {
+  loop-number = λ now. specs-pass_all now.counter now.number-iterator ≡ specs-pass_all now.next now.used.now;
+}

@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# Which number a new task gets. Proved: see specs/ for what it promises.
+rattle_library(
+    name = "numbers",
+    visibility = ["//visibility:public"],
+)
