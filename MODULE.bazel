@@ -3,6 +3,7 @@
 module(name = "rattleboard")
 
 bazel_dep(name = "rattle")
+bazel_dep(name = "rules_rust", version = "0.74.0")  # For git/. The version that Rattle uses.
 local_path_override(
     module_name = "rattle",
     path = "vendor/rattle/rattle",  # .bazelrc has this path too.

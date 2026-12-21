@@ -4,6 +4,7 @@ load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
 rattle_library(
     name = "board",
     proved = False,
+    rust_deps = ["//git:git_runner"],
     deps = [
         "//claims",
         "//journal",
@@ -16,6 +17,7 @@ rattle_library(
 rattle_test(
     name = "board_test",
     size = "small",
+    cc_deps = [],
     crate = ":board",
     proved = False,
 )

@@ -16,8 +16,8 @@ pub enum Command {
 }
 
 /// OpenBoard commands that aren't ported.
-const MISSING: [&str; 11] = [
-    "repository", "import-file", "connect", "connections", "connect-state", "disconnect",
+const MISSING: [&str; 10] = [
+    "import-file", "connect", "connections", "connect-state", "disconnect",
     "changes", "apply", "discard-changes", "connector-state", "connector",
 ];
 
@@ -181,6 +181,11 @@ pub fn parse_command(args: &[String]) -> Result<Command, CoreError> {
             words.name(&["id"]);
             "get_history"
         }
+        "commit" => {
+            words.exactly(1, "<ID>")?;
+            words.name(&["id"]);
+            "get_commit"
+        }
         "restore-change" => {
             words.exactly(1, "<CHANGE>")?;
             words.name(&["change"]);
@@ -218,6 +223,11 @@ pub fn parse_command(args: &[String]) -> Result<Command, CoreError> {
             words.exactly(1, "<PROJECT> [--name …] [--key …] [--icon …] [--color …] [--notes …]")?;
             words.name(&["project"]);
             "update_project"
+        }
+        "repository" => {
+            words.exactly(2, "<PROJECT> <ABSOLUTE_PATH> (empty path unlinks)")?;
+            words.name(&["project", "path"]);
+            "set_project_repository"
         }
         "lane-add" => {
             words.need(2, "<PROJECT> <NAME> --status todo|doing|done [--index N]")?;
@@ -356,6 +366,7 @@ mod tests {
         assert_eq!(parsed(&["done", "WEB-1", "now"]), "Unexpected 'now'. Usage: rattleboard done <ID>");
         assert_eq!(parsed(&["export"]), "export_data {}");
         assert_eq!(parsed(&["mcp"]), "Mcp");
+        assert_eq!(parsed(&["repository", "WEB", ""]), r#"set_project_repository {"path":"","project":"WEB"}"#);
         assert_eq!(parsed(&["changes"]), "Rattleboard doesn't have 'changes' yet. Run `rattleboard help`.");
     }
 

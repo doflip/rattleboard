@@ -4,6 +4,7 @@
 use journal::{Rows, change};
 
 use crate::error::CoreError;
+use crate::git::{self, Commit, CommitDetails};
 use crate::json::{Json, Value, json_record};
 use crate::model::{
     Cycle, ItemLink, Lane, LinkKind, Module, OutsideLink, Pin, PinKind, Project, TaskChange, TaskItem, TaskLabel,
@@ -30,6 +31,15 @@ pub struct Counter {
 }
 
 json_record!(Counter { project_id, next_number });
+
+/// The local Git repository of a project. It belongs to this computer, so exports leave it out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repository {
+    pub project_id: String,
+    pub path: String,
+}
+
+json_record!(Repository { project_id, path });
 
 /// A history entry with what the store keeps beside it: who stamped it, and the raw values (ids, as
 /// JSON), so restoring it still works after a lane, label, module, or cycle is renamed.
@@ -76,6 +86,7 @@ pub enum Table {
     Meta,
     Project,
     Counter,
+    Repository,
     Lane,
     Label,
     Cycle,
@@ -93,6 +104,7 @@ pub enum Row {
     Meta(Meta),
     Project(Project),
     Counter(Counter),
+    Repository(Repository),
     Lane(Lane),
     Label(TaskLabel),
     Cycle(Cycle),
@@ -118,6 +130,7 @@ impl Table {
             Table::Meta => "meta",
             Table::Project => "project",
             Table::Counter => "counter",
+            Table::Repository => "repository",
             Table::Lane => "lane",
             Table::Label => "label",
             Table::Cycle => "cycle",
@@ -136,6 +149,7 @@ impl Table {
             "meta" => Table::Meta,
             "project" => Table::Project,
             "counter" => Table::Counter,
+            "repository" => Table::Repository,
             "lane" => Table::Lane,
             "label" => Table::Label,
             "cycle" => Table::Cycle,
@@ -158,6 +172,7 @@ impl Row {
             Row::Meta(_) => (Table::Meta, String::new()),
             Row::Project(row) => (Table::Project, row.id.clone()),
             Row::Counter(row) => (Table::Counter, row.project_id.clone()),
+            Row::Repository(row) => (Table::Repository, row.project_id.clone()),
             Row::Lane(row) => (Table::Lane, row.id.clone()),
             Row::Label(row) => (Table::Label, row.id.clone()),
             Row::Cycle(row) => (Table::Cycle, row.id.clone()),
@@ -176,6 +191,7 @@ impl Row {
             Row::Meta(row) => row.write(),
             Row::Project(row) => row.write(),
             Row::Counter(row) => row.write(),
+            Row::Repository(row) => row.write(),
             Row::Lane(row) => row.write(),
             Row::Label(row) => row.write(),
             Row::Cycle(row) => row.write(),
@@ -203,6 +219,7 @@ impl Row {
             Table::Meta => Row::Meta(Meta::read(value)?),
             Table::Project => Row::Project(Project::read(value)?),
             Table::Counter => Row::Counter(Counter::read(value)?),
+            Table::Repository => Row::Repository(Repository::read(value)?),
             Table::Lane => Row::Lane(Lane::read(value)?),
             Table::Label => Row::Label(TaskLabel::read(value)?),
             Table::Cycle => Row::Cycle(Cycle::read(value)?),
@@ -259,6 +276,7 @@ pub struct State {
     pub meta: Meta,
     pub projects: Rows<String, Project>,
     pub counters: Rows<String, Counter>,
+    pub repositories: Rows<String, Repository>,
     pub lanes: Rows<String, Lane>,
     pub labels: Rows<String, TaskLabel>,
     pub cycles: Rows<String, Cycle>,
@@ -295,6 +313,7 @@ impl State {
             meta: Meta { device, clock: String::new(), last_seq: 0 },
             projects: Rows::new(),
             counters: Rows::new(),
+            repositories: Rows::new(),
             lanes: Rows::new(),
             labels: Rows::new(),
             cycles: Rows::new(),
@@ -318,6 +337,7 @@ impl State {
                 }
                 Row::Project(row) => put!(self.projects, row, row.id, Project),
                 Row::Counter(row) => put!(self.counters, row, row.project_id, Counter),
+                Row::Repository(row) => put!(self.repositories, row, row.project_id, Repository),
                 Row::Lane(row) => put!(self.lanes, row, row.id, Lane),
                 Row::Label(row) => put!(self.labels, row, row.id, Label),
                 Row::Cycle(row) => put!(self.cycles, row, row.id, Cycle),
@@ -334,6 +354,7 @@ impl State {
                     Table::Meta => None,
                     Table::Project => change(&mut self.projects, id, None).map(Row::Project),
                     Table::Counter => change(&mut self.counters, id, None).map(Row::Counter),
+                    Table::Repository => change(&mut self.repositories, id, None).map(Row::Repository),
                     Table::Lane => change(&mut self.lanes, id, None).map(Row::Lane),
                     Table::Label => change(&mut self.labels, id, None).map(Row::Label),
                     Table::Cycle => change(&mut self.cycles, id, None).map(Row::Cycle),
@@ -361,6 +382,7 @@ impl State {
         let mut ops = vec![Op::Put(Row::Meta(self.meta.clone()))];
         ops.extend(self.projects.values().map(|row| Op::Put(Row::Project(row.clone()))));
         ops.extend(self.counters.values().map(|row| Op::Put(Row::Counter(row.clone()))));
+        ops.extend(self.repositories.values().map(|row| Op::Put(Row::Repository(row.clone()))));
         ops.extend(self.lanes.values().map(|row| Op::Put(Row::Lane(row.clone()))));
         ops.extend(self.labels.values().map(|row| Op::Put(Row::Label(row.clone()))));
         ops.extend(self.cycles.values().map(|row| Op::Put(Row::Cycle(row.clone()))));
@@ -378,6 +400,25 @@ impl State {
 
     pub fn project(&self, id: &str) -> Result<Project, CoreError> {
         self.projects.get(id).cloned().ok_or_else(|| CoreError::not_found(id))
+    }
+
+    /// The path of the project's Git repository.
+    pub fn repository_of(&self, project_id: &str) -> Option<String> {
+        self.repositories.get(project_id).map(|row| row.path.clone())
+    }
+
+    fn linked_repository(&self, project_id: &str) -> Result<String, CoreError> {
+        self.repository_of(project_id)
+            .ok_or_else(|| CoreError::invalid("Link the project to a local Git repository first.".to_string()))
+    }
+
+    /// The commit that `id`, all or the start of its hash, names in the project's repository.
+    pub fn resolve_commit(&self, project_id: &str, id: &str) -> Result<Commit, CoreError> {
+        git::resolve(&self.linked_repository(project_id)?, id.trim())
+    }
+
+    pub fn commit_details(&self, project_id: &str, id: &str) -> Result<CommitDetails, CoreError> {
+        git::details(&self.linked_repository(project_id)?, id.trim())
     }
 
     pub fn lane(&self, id: &str) -> Result<Lane, CoreError> {

@@ -30,9 +30,11 @@ rattleboard show WEB-12                               one task with notes, links
 rattleboard search "header bug" [--limit 20]          search every project
 rattleboard add WEB "Title" [--notes …] [--status todo] [--priority high] [--type bug]
               [--due 2026-12-01] [--label Bug] [--label Design] [--module Launch] [--top]
+              [--commit-id abc1234]
 rattleboard edit WEB-12 [--title …] [--notes …] [--append-notes …] [--status doing]
               [--priority …] [--type …] [--due 2026-12-01 | --no-due]
               [--label …]… [--add-label …] [--remove-label …] [--module … | --no-module]
+              [--commit-id … | --no-commit-id]
               [--agent-session blocked | working --agent claude --claim KEY]
 rattleboard move WEB-12 "In Progress"                 same as edit --status
 rattleboard done WEB-12                               move to the Done lane
@@ -53,6 +55,9 @@ rattleboard unlink WEB-12 <link-id>                   remove a link by its id fr
 rattleboard delete WEB-12 --yes                       delete for good (no undo); prefer archive
 rattleboard project-add "Mobile App" [--key APP] [--icon …] [--color teal]
 rattleboard project-edit WEB [--name …] [--key …] [--icon …] [--color …] [--notes …]
+rattleboard repository WEB /path/to/repo              link the project's local Git repository ("" unlinks), so
+                                                      its tasks can link to commits; the path isn't exported
+rattleboard commit WEB-12                             the commit it links to: message, changed files, GitHub page
 rattleboard lane-add WEB Review --status doing [--index N]
                                                       a board lane (todo, doing, done); N counts from
                                                       0 after the backlog
@@ -80,7 +85,7 @@ Each change records an actor in the history: set `RATTLEBOARD_ACTOR` (defaults t
 
 ## MCP
 
-Add it to Claude Code with `claude mcp add rattleboard -- rattleboard mcp`. Tools: `list_projects`, `list_tasks`, `next_task`, `get_task`, `search_tasks`, `create_task`, `create_tasks`, `create_label`, `create_module`, `update_task`, `claim_task`, `release_task`, `archive_task`, `restore_task`, `link_task`, `unlink_task`, `get_history`,
+Add it to Claude Code with `claude mcp add rattleboard -- rattleboard mcp`. Tools: `set_project_repository`, `list_projects`, `list_tasks`, `next_task`, `get_task`, `search_tasks`, `create_task`, `create_tasks`, `create_label`, `create_module`, `update_task`, `claim_task`, `release_task`, `archive_task`, `restore_task`, `link_task`, `unlink_task`, `get_history`,
 `restore_change`.
 They take the same fields as the command, in snake_case (`append_notes`, `add_labels`, `include_done`,
 `agent_session`). There is no delete tool: archive instead. Export, import, and creating or editing projects

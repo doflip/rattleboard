@@ -1,5 +1,24 @@
 [
   {
+    "description": "Link a project's local Git working tree. Empty path unlinks; resolved task commits remain intact. Paths are local and not exported.",
+    "inputSchema": {
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "path"
+      ],
+      "type": "object"
+    },
+    "name": "set_project_repository"
+  },
+  {
     "description": "List the projects with their keys (WEB in WEB-12), task counts, lanes, labels, and modules.",
     "inputSchema": {
       "properties": {},
@@ -113,6 +132,10 @@
     "description": "Create a work item. Lands in the first To Do lane unless status names another lane.",
     "inputSchema": {
       "properties": {
+        "commit_id": {
+          "description": "Abbreviated/full hexadecimal Git object ID; empty clears",
+          "type": "string"
+        },
         "due": {
           "description": "YYYY-MM-DD",
           "type": "string"
@@ -329,6 +352,10 @@
         },
         "claim": {
           "description": "The claim key claim_task gave you, with agent_session: refused for another agent's claim or another session's",
+          "type": "string"
+        },
+        "commit_id": {
+          "description": "Abbreviated/full hexadecimal Git object ID; empty clears",
           "type": "string"
         },
         "due": {

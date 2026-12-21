@@ -6,6 +6,7 @@ pub mod clock;
 pub mod edit;
 pub mod error;
 pub mod file;
+pub mod git;
 pub mod json;
 pub mod load;
 pub mod model;
