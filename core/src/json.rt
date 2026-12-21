@@ -1,6 +1,8 @@
 //! JSON reading and writing. `Value::pretty` writes the same bytes as serde_json's
 //! `to_string_pretty`, so export files match OpenBoard's exactly.
 
+use std::collections::BTreeMap;
+
 /// How deep arrays and objects may nest. serde_json has the same limit.
 const MAX_DEPTH: usize = 128;
 
@@ -40,6 +42,37 @@ impl Value {
         let mut out = String::new();
         write_value(&mut out, self, Some(0));
         out
+    }
+
+    /// A field of an object. Of a repeated name, the last one counts.
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        match self {
+            Value::Object(fields) => fields.iter().rev().find(|field| field.0.as_str() == name).map(|field| &field.1),
+            _ => None,
+        }
+    }
+
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            Value::Text(text) => Some(text.as_str()),
+            _ => None,
+        }
+    }
+
+    /// The same value with the fields of every object in the order of their names, each name once.
+    /// OpenBoard answers its tools this way.
+    pub fn sorted(self) -> Value {
+        match self {
+            Value::Array(items) => Value::Array(items.into_iter().map(|item| item.sorted()).collect()),
+            Value::Object(fields) => {
+                let mut by_name: BTreeMap<String, Value> = BTreeMap::new();
+                for (name, value) in fields {
+                    by_name.insert(name, value.sorted());
+                }
+                Value::Object(by_name.into_iter().collect())
+            }
+            other => other,
+        }
     }
 
     /// What this is, for error messages.

@@ -1,6 +1,6 @@
-load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_test")
 
-# The `rattleboard` command; `rattleboard mcp` serves MCP over stdio.
+# The `rattleboard` command.
 rattle_binary(
     name = "rattleboard",
     proved = False,
@@ -8,4 +8,11 @@ rattle_binary(
         "//core:board",
         "@rattle//library/std",
     ],
+)
+
+rattle_test(
+    name = "rattleboard_test",
+    size = "small",
+    crate = ":rattleboard",
+    proved = False,
 )

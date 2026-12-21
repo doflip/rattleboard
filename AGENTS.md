@@ -7,8 +7,8 @@ No GUI: Rattle only targets Linux executables.
 
 | Path | Contents |
 |---|---|
-| `core/` | `board` crate: model, store, history, claims, search |
-| `cli/` | `rattleboard` binary; `rattleboard mcp` is the stdio MCP server |
+| `core/` | `board` crate: model, store, history, claims, search, agent tools |
+| `cli/` | `rattleboard` binary; the stdio MCP server (`rattleboard mcp`) comes next |
 | `vendor/openboard/` | Reference implementation (Rust). Read-only. |
 | `vendor/rattle/` | Compiler, std library, skills. Read-only. |
 | `docs/PORTING.md` | What is ported, what is replaced, what is dropped |
@@ -25,7 +25,7 @@ No GUI: Rattle only targets Linux executables.
 ## Building
 
 - Fast loop, no proofs: `vendor/rattle/rattle/build/rattle build --unproved` (supports `--watch`).
-- Tests: `bazel test //core:board_test`.
+- Tests: `bazel test //core:board_test //cli:rattleboard_test`.
 - Full: `bazel build //cli:rattleboard` (Bazelisk via mise). Crates start `proved = False`;
   turn proofs on per crate as contracts land.
 - Data must stay compatible with OpenBoard's JSON export (writes format 14, reads 1-14) so `import`/`export` round-trip.

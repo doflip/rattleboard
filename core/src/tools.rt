@@ -1,0 +1,1203 @@
+//! What agents use: a tool name and JSON arguments in, JSON out. The command line calls these, and the
+//! MCP server will. Port of the tools in OpenBoard's `agent.rs`.
+//!
+//! Agents name things the way people see them: projects by key (`WEB`), tasks by id (`WEB-12`), lanes
+//! by name or status ("In Progress", "doing"), labels and modules by name.
+//!
+//! Unlike OpenBoard's, each call is one transaction: one that fails saves nothing.
+
+use crate::edit::Tx;
+use crate::error::CoreError;
+use crate::json::Value;
+use crate::load::ImportMode;
+use crate::model::{
+    AgentSession, ItemLink, Lane, LinkKind, Module, PROJECT_COLORS, Priority, Project, TaskItem, TaskKind, TaskLabel,
+    TaskStatus, normalize_agent, required_text, validate_date,
+};
+use crate::search::search;
+use crate::state::{Row, State};
+use crate::store::{Store, now_millis};
+use crate::transfer::ExportFile;
+
+const LABEL_COLORS: [&str; 10] =
+    ["indigo", "blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "gray"];
+
+/// Tools that only read, so they don't make other processes wait.
+const READING: [&str; 7] =
+    ["list_projects", "list_tasks", "next_task", "get_task", "search_tasks", "get_history", "export_data"];
+
+/// Runs one tool.
+pub fn call(store: &mut Store, tool: &str, args: &Value) -> Result<Value, CoreError> {
+    if READING.contains(&tool) {
+        return read(store.read()?, tool, args);
+    }
+    store.write(|tx| edit(tx, tool, args))
+}
+
+/// Runs many calls in one transaction. Each is `{"tool": "update_task", "args": {…}}`, and a string
+/// argument `"$2.id"` is the field `id` of call 2's answer, counting from 1. The first call that fails
+/// undoes them all and names its place.
+pub fn run_batch(store: &mut Store, calls: &[Value]) -> Result<Vec<Value>, CoreError> {
+    store.write(|tx| {
+        let mut answers: Vec<Value> = Vec::new();
+        for (index, line) in calls.iter().enumerate() {
+            let answer = batch_call(tx, line, &answers).map_err(|error| {
+                let tool = line.get("tool").and_then(|tool| tool.as_text()).unwrap_or("?");
+                invalid(format!("Call {} ({tool}): {error} Nothing was saved.", index + 1))
+            })?;
+            answers.push(answer);
+        }
+        Ok(answers)
+    })
+}
+
+fn batch_call(tx: &mut Tx<'_>, line: &Value, answers: &[Value]) -> Result<Value, CoreError> {
+    let Some(tool) = line.get("tool").and_then(|tool| tool.as_text()) else {
+        return Err(invalid("Each line is {\"tool\": …, \"args\": {…}}.".to_string()));
+    };
+    if ["delete_task", "export_data", "import_data", "import_file"].contains(&tool) {
+        return Err(invalid(format!(
+            "'{tool}' isn't batched: archive instead of deleting, and export or import on their own."
+        )));
+    }
+    let args = match line.get("args") {
+        None => Value::Object(Vec::new()),
+        Some(Value::Object(fields)) => fill_references(&Value::Object(fields.clone()), answers)?,
+        Some(_) => return Err(invalid("'args' is an object.".to_string())),
+    };
+    if READING.contains(&tool) { read(tx.state, tool, &args) } else { edit(tx, tool, &args) }
+}
+
+/// Replaces each string `"$N.field"` (or `"$N.a.b"`) with that field of call N's answer.
+fn fill_references(value: &Value, answers: &[Value]) -> Result<Value, CoreError> {
+    match value {
+        Value::Array(items) => {
+            let mut filled = Vec::new();
+            for item in items {
+                filled.push(fill_references(item, answers)?);
+            }
+            Ok(Value::Array(filled))
+        }
+        Value::Object(fields) => {
+            let mut filled = Vec::new();
+            for (name, item) in fields {
+                filled.push((name.clone(), fill_references(item, answers)?));
+            }
+            Ok(Value::Object(filled))
+        }
+        Value::Text(text) => {
+            let Some((number, path)) = text.strip_prefix('$').and_then(|rest| rest.split_once('.')) else {
+                return Ok(value.clone());
+            };
+            let Ok(number) = number.parse::<usize>() else { return Ok(value.clone()) };
+            if number == 0 || number > answers.len() {
+                return Err(invalid(format!("'{text}' names a call that hasn't run before this one.")));
+            }
+            let mut found = &answers[number - 1];
+            for key in path.split('.') {
+                found = match found.get(key) {
+                    Some(inner) => inner,
+                    None => return Err(invalid(format!("Call {number}'s answer has no {path}."))),
+                };
+            }
+            Ok(found.clone())
+        }
+        other => Ok(other.clone()),
+    }
+}
+
+fn read(state: &State, tool: &str, args: &Value) -> Result<Value, CoreError> {
+    let args = Args { value: args };
+    let answer = match tool {
+        "list_projects" => {
+            Value::Array(state.projects_in_order(false).iter().map(|project| project_json(state, project)).collect())
+        }
+        "list_tasks" => list_tasks(state, &args)?,
+        "next_task" => next_task(state, &args)?,
+        "get_task" => get_task(state, &args)?,
+        "search_tasks" => search_tasks(state, &args)?,
+        "get_history" => get_history(state, &args)?,
+        "export_data" => export_data(state, &args)?,
+        other => return Err(invalid(format!("Unknown tool '{other}'."))),
+    };
+    Ok(answer.sorted())
+}
+
+fn edit(tx: &mut Tx<'_>, tool: &str, args: &Value) -> Result<Value, CoreError> {
+    let args = Args { value: args };
+    let answer = match tool {
+        "create_task" => {
+            let context = Context::load(tx.state, project_by_key(tx.state, &args.required("project")?)?);
+            let prepared = prepare_task(&context, &args)?;
+            save_prepared_task(tx, &context, prepared)?
+        }
+        "create_tasks" => create_tasks(tx, &args)?,
+        "update_task" => update_task(tx, &args)?,
+        "claim_task" => claim_task(tx, &args)?,
+        "release_task" => {
+            let (context, task) = find_task(tx.state, &args.required("id")?)?;
+            let (agent, claim) = (args.name("agent")?, args.name("claim")?);
+            context.task_json(&tx.release_task(&task.id, agent.as_deref(), claim.as_deref())?, true)
+        }
+        "archive_task" => {
+            let (context, task) = find_task(tx.state, &args.required("id")?)?;
+            context.task_json(&tx.archive_task(&task.id)?, true)
+        }
+        "restore_task" => {
+            let (context, task) = find_task(tx.state, &args.required("id")?)?;
+            context.task_json(&tx.restore_task(&task.id)?, true)
+        }
+        "delete_task" => {
+            let (context, task) = find_task(tx.state, &args.required("id")?)?;
+            tx.delete_task(&task.id)?;
+            object(vec![("deleted", Value::Text(context.name_of(&task)))])
+        }
+        "link_task" => link_task(tx, &args)?,
+        "unlink_task" => unlink_task(tx, &args)?,
+        "create_label" => create_label(tx, &args)?,
+        "update_label" => update_label(tx, &args)?,
+        "create_module" => create_module(tx, &args)?,
+        "update_module" => update_module(tx, &args)?,
+        "create_project" => create_project(tx, &args)?,
+        "update_project" => update_project(tx, &args)?,
+        "create_lane" => create_lane(tx, &args)?,
+        "update_lane" => update_lane(tx, &args)?,
+        "import_data" => import_data(tx, &args)?,
+        "set_project_repository" | "import_file" | "restore_change" | "connect_task" | "connector_state"
+        | "discard_changes" | "list_connections" | "set_connection_state" | "disconnect_task" => {
+            return Err(invalid(format!("Rattleboard doesn't have '{tool}' yet.")));
+        }
+        other => return Err(invalid(format!("Unknown tool '{other}'."))),
+    };
+    Ok(answer.sorted())
+}
+
+fn invalid(message: String) -> CoreError {
+    CoreError::invalid(message)
+}
+
+fn text(value: &str) -> Value {
+    Value::Text(value.to_string())
+}
+
+fn optional(value: &Option<String>) -> Value {
+    match value {
+        Some(value) => text(value),
+        None => Value::Null,
+    }
+}
+
+fn object(fields: Vec<(&str, Value)>) -> Value {
+    Value::Object(fields.into_iter().map(|(name, value)| (name.to_string(), value)).collect())
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b.trim())
+}
+
+struct Args<'a> {
+    value: &'a Value,
+}
+
+impl<'a> Args<'a> {
+    fn text(&self, key: &str) -> Option<String> {
+        match self.value.get(key)? {
+            Value::Text(text) => Some(text.clone()),
+            Value::Null => Some(String::new()),
+            other => Some(other.compact()),
+        }
+    }
+
+    /// The text, unless it is missing or blank.
+    fn filled(&self, key: &str) -> Option<String> {
+        self.text(key).filter(|text| !text.trim().is_empty())
+    }
+
+    fn required(&self, key: &str) -> Result<String, CoreError> {
+        self.filled(key).ok_or_else(|| invalid(format!("'{key}' is required.")))
+    }
+
+    /// A name given as a JSON string. Missing or null is `None`; any other type, or a blank string,
+    /// is refused, so `agent: true` or `agent: ""` never stands for an agent.
+    fn name(&self, key: &str) -> Result<Option<String>, CoreError> {
+        match self.value.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Text(text)) if !text.trim().is_empty() => Ok(Some(text.clone())),
+            Some(_) => Err(invalid(format!("'{key}' takes a name, like claude."))),
+        }
+    }
+
+    fn flag(&self, key: &str) -> bool {
+        matches!(self.value.get(key), Some(Value::Bool(true)))
+    }
+
+    fn list(&self, key: &str) -> Option<Vec<String>> {
+        match self.value.get(key)? {
+            Value::Array(items) => {
+                Some(items.iter().filter_map(|item| item.as_text().map(|text| text.to_string())).collect())
+            }
+            Value::Text(text) => {
+                Some(text.split(',').map(|part| part.trim().to_string()).filter(|part| !part.is_empty()).collect())
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A project with what's needed to read its tasks.
+struct Context {
+    project: Project,
+    lanes: Vec<Lane>,
+    labels: Vec<TaskLabel>,
+    modules: Vec<Module>,
+}
+
+impl Context {
+    fn load(state: &State, project: Project) -> Context {
+        Context {
+            lanes: state.lanes_of(&project.id),
+            labels: state.labels_of(&project.id),
+            modules: state.modules_of(&project.id),
+            project,
+        }
+    }
+
+    fn name_of(&self, task: &TaskItem) -> String {
+        format!("{}-{}", self.project.key, task.number)
+    }
+
+    fn task_fields(&self, task: &TaskItem, full: bool) -> Vec<(&'static str, Value)> {
+        let lane = self.lanes.iter().find(|lane| lane.id == task.lane_id);
+        let mut labels = Vec::new();
+        for id in &task.label_ids {
+            if let Some(label) = self.labels.iter().find(|label| label.id == *id) {
+                labels.push(text(&label.name));
+            }
+        }
+        let module = self.modules.iter().find(|module| task.module_id.as_deref() == Some(module.id.as_str()));
+        let mut fields = vec![
+            ("id", Value::Text(self.name_of(task))),
+            ("title", text(&task.title)),
+            ("status", text(lane.map(|lane| lane.status).unwrap_or(task.status).as_str())),
+            ("lane", text(lane.map(|lane| lane.name.as_str()).unwrap_or(""))),
+            ("type", text(task.kind.as_str())),
+            ("priority", text(task.priority.as_str())),
+            ("due", optional(&task.due_date)),
+            ("commit_id", optional(&task.commit_id)),
+            ("commit_date", optional(&task.commit_date)),
+            ("labels", Value::Array(labels)),
+            ("module", module.map(|module| text(&module.name)).unwrap_or(Value::Null)),
+        ];
+        if task.archived_at.is_some() {
+            fields.push(("archived", Value::Bool(true)));
+        }
+        if !task.agent.is_empty() {
+            fields.push(("agent", text(&task.agent)));
+        }
+        if task.agent_session != AgentSession::None {
+            fields.push(("agent_session", text(task.agent_session.as_str())));
+        }
+        if full {
+            fields.push(("project", text(&self.project.name)));
+            fields.push(("notes", text(&task.notes)));
+            fields.push(("created_at", Value::Int(task.created_at)));
+            fields.push(("completed_at", task.completed_at.map(|at| Value::Int(at)).unwrap_or(Value::Null)));
+        } else if !task.notes.is_empty() {
+            fields.push(("has_notes", Value::Bool(true)));
+        }
+        fields
+    }
+
+    fn task_json(&self, task: &TaskItem, full: bool) -> Value {
+        object(self.task_fields(task, full))
+    }
+
+    fn lane_names(&self) -> String {
+        self.lanes.iter().map(|lane| lane.name.clone()).collect::<Vec<String>>().join(", ")
+    }
+
+    /// A lane by name ("In Progress") or status word ("doing", "to do", "done").
+    fn lane(&self, wanted: &str) -> Result<&Lane, CoreError> {
+        let wanted = wanted.trim().to_lowercase();
+        if let Some(lane) = self.lanes.iter().find(|lane| lane.name.to_lowercase() == wanted) {
+            return Ok(lane);
+        }
+        if let Some(status) = status_word(&wanted) {
+            if let Some(lane) = self.lanes.iter().find(|lane| lane.status == status) {
+                return Ok(lane);
+            }
+        }
+        Err(invalid(format!("No lane '{wanted}' in {}. Lanes: {}.", self.project.key, self.lane_names())))
+    }
+
+    /// For filtering: the lane with this name, or every lane with this status ("doing" is In Progress
+    /// and Review).
+    fn lanes_matching(&self, wanted: &str) -> Result<Vec<String>, CoreError> {
+        let lane = self.lane(wanted)?;
+        if same_name(&lane.name, wanted) {
+            return Ok(vec![lane.id.clone()]);
+        }
+        Ok(self.lanes.iter().filter(|other| other.status == lane.status).map(|other| other.id.clone()).collect())
+    }
+
+    /// A lane by its name, for editing it: a status word isn't enough here.
+    fn named_lane(&self, name: &str) -> Result<Lane, CoreError> {
+        self.lanes.iter().find(|lane| same_name(&lane.name, name)).cloned().ok_or_else(|| {
+            invalid(format!("No lane '{name}' in {}. Lanes: {}.", self.project.key, self.lane_names()))
+        })
+    }
+
+    fn label(&self, name: &str) -> Result<TaskLabel, CoreError> {
+        self.labels.iter().find(|label| same_name(&label.name, name)).cloned().ok_or_else(|| {
+            let known = known_names(self.labels.iter().map(|label| label.name.clone()).collect());
+            invalid(format!("No label '{name}' in {}. Labels: {known}.", self.project.key))
+        })
+    }
+
+    fn label_ids(&self, names: &[String]) -> Result<Vec<String>, CoreError> {
+        let mut ids = Vec::new();
+        for name in names {
+            ids.push(self.label(name)?.id);
+        }
+        Ok(ids)
+    }
+
+    /// The ids of the labels that an argument names, if it is given.
+    fn labels_in(&self, args: &Args<'_>, key: &str) -> Result<Option<Vec<String>>, CoreError> {
+        match args.list(key) {
+            Some(names) => Ok(Some(self.label_ids(&names)?)),
+            None => Ok(None),
+        }
+    }
+
+    fn module(&self, name: &str) -> Result<Module, CoreError> {
+        self.modules.iter().find(|module| same_name(&module.name, name)).cloned().ok_or_else(|| {
+            let known = known_names(self.modules.iter().map(|module| module.name.clone()).collect());
+            invalid(format!("No module '{name}' in {}. Modules: {known}.", self.project.key))
+        })
+    }
+
+    /// The module's id, or `None` for a blank name.
+    fn module_id(&self, name: &str) -> Result<Option<String>, CoreError> {
+        if name.trim().is_empty() { Ok(None) } else { Ok(Some(self.module(name)?.id)) }
+    }
+}
+
+fn known_names(names: Vec<String>) -> String {
+    if names.is_empty() { "none yet".to_string() } else { names.join(", ") }
+}
+
+fn project_by_key(state: &State, key: &str) -> Result<Project, CoreError> {
+    let projects = state.projects_in_order(true);
+    if let Some(project) = projects.iter().find(|project| same_name(&project.key, key)) {
+        return Ok(project.clone());
+    }
+    if let Some(project) = projects.iter().find(|project| same_name(&project.name, key)) {
+        return Ok(project.clone());
+    }
+    let mut known = Vec::new();
+    for project in &projects {
+        if !project.archived {
+            known.push(format!("{} ({})", project.key, project.name));
+        }
+    }
+    let known = if known.is_empty() { "none yet".to_string() } else { known.join(", ") };
+    Err(invalid(format!("No project '{key}'. Projects: {known}.")))
+}
+
+/// `WEB-12` → the project's context and the task.
+fn find_task(state: &State, id: &str) -> Result<(Context, TaskItem), CoreError> {
+    let id = id.trim();
+    let parts = match id.rsplit_once('-') {
+        Some((key, number)) => number.parse::<i64>().ok().map(|number| (key, number)),
+        None => None,
+    };
+    let Some((key, number)) = parts else {
+        return Err(invalid(format!("'{id}' is not a task id. Ids look like WEB-12.")));
+    };
+    let context = Context::load(state, project_by_key(state, key)?);
+    let found = state.tasks.values().find(|task| task.project_id == context.project.id && task.number == number);
+    match found.cloned() {
+        Some(task) => Ok((context, task)),
+        None => Err(invalid(format!("No task {id}."))),
+    }
+}
+
+fn parse_priority(word: &str) -> Result<Priority, CoreError> {
+    let word = word.trim().to_lowercase();
+    let word = if word.is_empty() || word.as_str() == "no priority" { "none".to_string() } else { word };
+    Priority::parse(&word)
+        .ok_or_else(|| invalid(format!("Priority '{word}' is not one of none, low, medium, high, urgent.")))
+}
+
+fn parse_kind(word: &str) -> Result<TaskKind, CoreError> {
+    let word = word.trim().to_lowercase();
+    TaskKind::parse(&word)
+        .ok_or_else(|| invalid(format!("Type '{word}' is not one of task, bug, feature, improvement.")))
+}
+
+fn parse_session(word: &str) -> Result<AgentSession, CoreError> {
+    match AgentSession::parse(&word.trim().to_lowercase()) {
+        Some(session) if session != AgentSession::None => Ok(session),
+        _ => Err(invalid(format!("'{word}' is not an agent session. Use working, blocked, or idle."))),
+    }
+}
+
+/// A board lane's type from a word people use: `todo`, `doing`, `in progress`, `done`.
+fn status_word(word: &str) -> Option<TaskStatus> {
+    let word = word.trim().to_lowercase().replace('-', " ").replace('_', " ");
+    match word.as_str() {
+        "backlog" => Some(TaskStatus::Backlog),
+        "todo" | "to do" => Some(TaskStatus::Todo),
+        "doing" | "in progress" | "started" => Some(TaskStatus::Doing),
+        "done" | "complete" | "completed" | "closed" => Some(TaskStatus::Done),
+        _ => None,
+    }
+}
+
+fn board_status(word: &str) -> Result<TaskStatus, CoreError> {
+    match status_word(word) {
+        Some(TaskStatus::Backlog) => {
+            Err(invalid("A project has one backlog; new lanes are todo, doing, or done.".to_string()))
+        }
+        Some(status) => Ok(status),
+        None => Err(invalid(format!("'{word}' is not a lane type: use todo, doing, or done."))),
+    }
+}
+
+/// The color in lower case, or nothing when none is given.
+fn known_color(args: &Args<'_>, colors: &[&str], what: &str) -> Result<String, CoreError> {
+    let color = args.text("color").unwrap_or_default().trim().to_lowercase();
+    if !color.is_empty() && !colors.contains(&color.as_str()) {
+        return Err(invalid(format!("Unknown {what} color '{color}'. Use one of: {}.", colors.join(", "))));
+    }
+    Ok(color)
+}
+
+fn check_name_is_free(others: Vec<String>, name: &str, what: &str, key: &str) -> Result<(), CoreError> {
+    if others.iter().any(|other| same_name(other, name)) {
+        return Err(invalid(format!("{what} '{}' already exists in {key}.", name.trim())));
+    }
+    Ok(())
+}
+
+// Reading
+
+fn project_json(state: &State, project: &Project) -> Value {
+    let context = Context::load(state, project.clone());
+    let tasks = state.tasks_of(&project.id);
+    let open = tasks.iter().filter(|task| task.status != TaskStatus::Done).count();
+    let lane_json = |lane: &Lane| object(vec![("name", text(&lane.name)), ("status", text(lane.status.as_str()))]);
+    object(vec![
+        ("key", text(&project.key)),
+        ("name", text(&project.name)),
+        ("icon", text(&project.icon)),
+        ("color", text(&project.color)),
+        // Linking a Git working tree isn't ported.
+        ("repository", Value::Null),
+        ("open_tasks", Value::Int(open as i64)),
+        ("done_tasks", Value::Int((tasks.len() - open) as i64)),
+        ("lanes", Value::Array(context.lanes.iter().map(|lane| lane_json(lane)).collect())),
+        ("labels", Value::Array(context.labels.iter().map(|label| text(&label.name)).collect())),
+        ("modules", Value::Array(context.modules.iter().map(|module| text(&module.name)).collect())),
+    ])
+}
+
+fn list_tasks(state: &State, args: &Args<'_>) -> Result<Value, CoreError> {
+    let context = Context::load(state, project_by_key(state, &args.required("project")?)?);
+    let lanes = match args.text("status").filter(|word| !word.is_empty()) {
+        Some(word) => Some(context.lanes_matching(&word)?),
+        None => None,
+    };
+    // The command sends `labels` (from --label); MCP sends `label`.
+    let labels = match args.text("label").filter(|name| !name.is_empty()) {
+        Some(name) => context.label_ids(&[name])?,
+        None => context.labels_in(args, "labels")?.unwrap_or_default(),
+    };
+    let module = context.module_id(&args.text("module").unwrap_or_default())?;
+    let agent = match args.name("agent")? {
+        Some(name) => Some(normalize_agent(&name)?),
+        None => None,
+    };
+    let session = match args.text("session").or_else(|| args.text("agent_session")).filter(|word| !word.is_empty()) {
+        Some(word) => Some(parse_session(&word)?),
+        None => None,
+    };
+    let held = |task: &TaskItem| {
+        let by_agent = match &agent {
+            Some(agent) => task.agent == *agent,
+            None => true,
+        };
+        by_agent && (session.is_none() || session == Some(task.agent_session))
+    };
+    if args.flag("archived") {
+        let mut listed = Vec::new();
+        for task in state.archived_tasks_of(&context.project.id) {
+            if held(&task) {
+                listed.push(context.task_json(&task, false));
+            }
+        }
+        return Ok(Value::Array(listed));
+    }
+    let blocked = state.blocked_task_ids(Some(context.project.id.as_str()));
+    let only_blocked = args.flag("blocked");
+    let mut listed = Vec::new();
+    // Board order: lane by lane, then each lane's order.
+    let tasks = state.tasks_of(&context.project.id);
+    for lane in &context.lanes {
+        let asked_for = match &lanes {
+            Some(ids) => ids.contains(&lane.id),
+            None => lane.status != TaskStatus::Done || args.flag("include_done"),
+        };
+        if !asked_for {
+            continue;
+        }
+        for task in tasks.iter().filter(|task| task.lane_id == lane.id) {
+            let is_blocked = blocked.contains(&task.id);
+            if (only_blocked && !is_blocked)
+                || !labels.iter().all(|id| task.label_ids.contains(id))
+                || (module.is_some() && task.module_id != module)
+                || !held(task)
+            {
+                continue;
+            }
+            let mut fields = context.task_fields(task, false);
+            if is_blocked {
+                fields.push(("blocked", Value::Bool(true)));
+            }
+            listed.push(object(fields));
+        }
+    }
+    Ok(Value::Array(listed))
+}
+
+/// The top open item in To Do: by priority, then the earliest due date, then its place.
+fn next_task(state: &State, args: &Args<'_>) -> Result<Value, CoreError> {
+    let wanted = args.filled("project");
+    // A name that one project doesn't have is an error only when that project was asked for.
+    let asked = wanted.is_some();
+    let projects = match wanted {
+        Some(key) => vec![project_by_key(state, &key)?],
+        None => state.projects_in_order(false),
+    };
+    let label = args.filled("label");
+    let module = args.filled("module");
+    let mut best: Option<((u8, bool, String, i64, i64), Value)> = None;
+    for project in projects {
+        let context = Context::load(state, project);
+        let label_id = match &label {
+            Some(name) => match context.label(name) {
+                Ok(label) => Some(label.id),
+                Err(error) if asked => return Err(error),
+                Err(_) => continue,
+            },
+            None => None,
+        };
+        let module_id = match &module {
+            Some(name) => match context.module(name) {
+                Ok(module) => Some(module.id),
+                Err(error) if asked => return Err(error),
+                Err(_) => continue,
+            },
+            None => None,
+        };
+        for task in state.tasks_of(&context.project.id) {
+            let in_todo = context.lanes.iter().any(|lane| lane.id == task.lane_id && lane.status == TaskStatus::Todo);
+            let has_label = match &label_id {
+                Some(id) => task.label_ids.contains(id),
+                None => true,
+            };
+            if !in_todo || !has_label || (module_id.is_some() && task.module_id != module_id) {
+                continue;
+            }
+            let rank = match task.priority {
+                Priority::Urgent => 0,
+                Priority::High => 1,
+                Priority::Medium => 2,
+                Priority::Low => 3,
+                _ => 4,
+            };
+            let due = task.due_date.clone().unwrap_or_default();
+            let key = (rank, task.due_date.is_none(), due, task.sort_order, task.created_at);
+            let better = match &best {
+                Some((best_key, _)) => key < *best_key,
+                None => true,
+            };
+            if better {
+                best = Some((key, context.task_json(&task, true)));
+            }
+        }
+    }
+    Ok(match best {
+        Some((_, value)) => value,
+        None => Value::Null,
+    })
+}
+
+fn get_task(state: &State, args: &Args<'_>) -> Result<Value, CoreError> {
+    let (context, task) = find_task(state, &args.required("id")?)?;
+    let mut fields = context.task_fields(&task, true);
+    if state.blocked_task_ids(Some(context.project.id.as_str())).contains(&task.id) {
+        fields.push(("blocked", Value::Bool(true)));
+    }
+    let links = state.links_of(&task.id);
+    fields.push(("links", Value::Array(links.iter().map(|link| link_json(state, &task.id, link)).collect())));
+    let mut outside: Vec<_> = state.outside_links.values().filter(|link| link.task_id == task.id).cloned().collect();
+    if !outside.is_empty() {
+        outside.sort_by_key(|link| link.created_at);
+        let mut listed = Vec::new();
+        for link in &outside {
+            listed.push(object(vec![
+                ("connector", text(&link.connector)),
+                ("outside_id", text(&link.outside_id)),
+                ("url", text(&link.url)),
+            ]));
+        }
+        fields.push(("outside_links", Value::Array(listed)));
+    }
+    fields.push(("history", task_history(state, &task, None)));
+    Ok(object(fields))
+}
+
+fn task_history(state: &State, task: &TaskItem, actor: Option<&str>) -> Value {
+    let mut entries = Vec::new();
+    for change in state.history_of(&task.id) {
+        if actor.is_some() && actor != Some(change.actor.as_str()) {
+            continue;
+        }
+        let mut fields = vec![
+            ("change", Value::Text(format!("t{}", change.seq))),
+            ("at", Value::Int(change.at)),
+            ("field", text(&change.field)),
+            ("from", text(&change.old_value)),
+            ("to", text(&change.new_value)),
+            ("actor", text(&change.actor)),
+        ];
+        // Only changes from another device have one: `older` ones weren't applied.
+        if !change.outcome.is_empty() {
+            fields.push(("outcome", text(&change.outcome)));
+        }
+        entries.push(object(fields));
+    }
+    Value::Array(entries)
+}
+
+fn get_history(state: &State, args: &Args<'_>) -> Result<Value, CoreError> {
+    let id = args.required("id")?;
+    let actor = args.text("actor").filter(|actor| !actor.is_empty());
+    if !id.contains('-') {
+        let project = project_by_key(state, &id)?;
+        return Err(invalid(format!(
+            "Rattleboard keeps no history of projects yet, only of tasks, like {}-1.",
+            project.key
+        )));
+    }
+    let (context, task) = find_task(state, &id)?;
+    Ok(object(vec![
+        ("id", Value::Text(context.name_of(&task))),
+        ("history", task_history(state, &task, actor.as_deref())),
+    ]))
+}
+
+fn search_tasks(state: &State, args: &Args<'_>) -> Result<Value, CoreError> {
+    let limit = match args.value.get("limit") {
+        Some(Value::Int(number)) if *number >= 0 => (*number).min(100) as usize,
+        // Too large for an `i64`.
+        Some(Value::Number(digits)) if digits.parse::<u64>().is_ok() => 100,
+        _ => 20,
+    };
+    let mut results = Vec::new();
+    for task in search(state, &args.required("query")?, limit).tasks {
+        results.push(Context::load(state, state.project(&task.project_id)?).task_json(&task, false));
+    }
+    Ok(Value::Array(results))
+}
+
+fn link_json(state: &State, task_id: &str, link: &ItemLink) -> Value {
+    let outgoing = link.source_item.as_str() == task_id;
+    let name_of = |id: &str| match state.task(id) {
+        Ok(task) => state.task_name(&task),
+        Err(_) => id.to_string(),
+    };
+    let target = match link.kind {
+        LinkKind::Evidence => link.target_ref.clone().unwrap_or_default(),
+        _ if outgoing => name_of(link.target_item.as_deref().unwrap_or("")),
+        _ => name_of(&link.source_item),
+    };
+    let relation = match link.kind {
+        LinkKind::Blocks if !outgoing => "blocked_by",
+        kind => kind.as_str(),
+    };
+    object(vec![
+        ("id", text(&link.id)),
+        ("kind", text(link.kind.as_str())),
+        ("relation", text(relation)),
+        ("target", Value::Text(target)),
+        ("created_at", Value::Int(link.created_at)),
+    ])
+}
+
+/// The whole store, or one project, in the export file format. Written to `file` when given,
+/// otherwise returned as the answer.
+fn export_data(state: &State, args: &Args<'_>) -> Result<Value, CoreError> {
+    let only = match args.text("project").filter(|key| !key.is_empty()) {
+        Some(key) => Some(project_by_key(state, &key)?.id),
+        None => None,
+    };
+    let export = state.export(only.as_deref(), now_millis())?;
+    let json = export.to_json();
+    let Some(path) = args.text("file").filter(|path| !path.is_empty()) else {
+        return Value::parse(&json).map_err(|problem| invalid(problem));
+    };
+    std::fs::write(path.as_str(), json.as_str())
+        .map_err(|error| CoreError::Storage { message: format!("Couldn't write {path}: {error}.") })?;
+    Ok(object(vec![
+        ("exported", Value::Text(path)),
+        ("projects", Value::Int(export.projects.len() as i64)),
+        ("tasks", Value::Int(export.tasks.len() as i64)),
+    ]))
+}
+
+// Tasks
+
+struct PreparedTask {
+    lane_id: String,
+    title: String,
+    notes: String,
+    priority: Priority,
+    kind: TaskKind,
+    due_date: Option<String>,
+    commit_id: Option<String>,
+    module_id: Option<String>,
+    labels: Vec<String>,
+    top: bool,
+}
+
+fn refuse_commit_date(args: &Args<'_>) -> Result<(), CoreError> {
+    if args.value.get("commit_date").is_some() {
+        return Err(invalid("Commit date is read-only and resolved from Git.".to_string()));
+    }
+    Ok(())
+}
+
+fn prepare_task(context: &Context, args: &Args<'_>) -> Result<PreparedTask, CoreError> {
+    let title = required_text(&args.required("title")?, "Task title")?;
+    let lane = match args.text("status").filter(|word| !word.is_empty()) {
+        Some(word) => context.lane(&word)?,
+        None => context.lane("todo").or_else(|_| context.lane("backlog"))?,
+    };
+    let labels = context.labels_in(args, "labels")?.unwrap_or_default();
+    let module_id = context.module_id(&args.text("module").unwrap_or_default())?;
+    let priority = parse_priority(&args.text("priority").unwrap_or_default())?;
+    let kind = match args.text("type") {
+        Some(word) => parse_kind(&word)?,
+        None => TaskKind::Task,
+    };
+    let due_date = args.filled("due");
+    if let Some(due) = &due_date {
+        validate_date(due)?;
+    }
+    refuse_commit_date(args)?;
+    Ok(PreparedTask {
+        lane_id: lane.id.clone(),
+        title,
+        notes: args.text("notes").unwrap_or_default(),
+        priority,
+        kind,
+        due_date,
+        commit_id: args.filled("commit_id").map(|id| id.trim().to_string()),
+        module_id,
+        labels,
+        top: args.flag("top"),
+    })
+}
+
+fn save_prepared_task(tx: &mut Tx<'_>, context: &Context, prepared: PreparedTask) -> Result<Value, CoreError> {
+    let created = tx.create_task(&prepared.lane_id, &prepared.title, prepared.top)?;
+    let mut task = TaskItem {
+        notes: prepared.notes,
+        priority: prepared.priority,
+        kind: prepared.kind,
+        due_date: prepared.due_date,
+        commit_id: prepared.commit_id,
+        module_id: prepared.module_id,
+        ..created.clone()
+    };
+    if task != created {
+        task = tx.update_task(task)?;
+    }
+    if !prepared.labels.is_empty() {
+        task = tx.set_task_labels(&task.id, &prepared.labels)?;
+    }
+    Ok(context.task_json(&task, true))
+}
+
+fn create_tasks(tx: &mut Tx<'_>, args: &Args<'_>) -> Result<Value, CoreError> {
+    let context = Context::load(tx.state, project_by_key(tx.state, &args.required("project")?)?);
+    let items = match args.value.get("tasks") {
+        Some(Value::Array(items)) if !items.is_empty() => items,
+        _ => return Err(invalid("'tasks' must be a non-empty array.".to_string())),
+    };
+    let mut created = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        if !matches!(item, Value::Object(_)) {
+            return Err(invalid(format!("tasks[{index}]: must be an object.")));
+        }
+        let prepared = prepare_task(&context, &Args { value: item })
+            .map_err(|error| invalid(format!("tasks[{index}]: {error}")))?;
+        created.push(save_prepared_task(tx, &context, prepared)?);
+    }
+    Ok(Value::Array(created))
+}
+
+fn update_task(tx: &mut Tx<'_>, args: &Args<'_>) -> Result<Value, CoreError> {
+    let (context, saved) = find_task(tx.state, &args.required("id")?)?;
+    let mut task = saved.clone();
+    if let Some(title) = args.text("title") {
+        task.title = title;
+    }
+    if let Some(notes) = args.text("notes") {
+        task.notes = notes;
+    }
+    if let Some(more) = args.filled("append_notes") {
+        task.notes =
+            if task.notes.trim().is_empty() { more } else { format!("{}\n\n{more}", task.notes.trim_end()) };
+    }
+    if let Some(priority) = args.text("priority") {
+        task.priority = parse_priority(&priority)?;
+    }
+    if let Some(kind) = args.text("type") {
+        task.kind = parse_kind(&kind)?;
+    }
+    if args.text("due").is_some() {
+        task.due_date = args.filled("due").map(|due| due.trim().to_string());
+    }
+    if args.text("commit_id").is_some() {
+        task.commit_id = args.filled("commit_id").map(|id| id.trim().to_string());
+    }
+    refuse_commit_date(args)?;
+    if let Some(module) = args.text("module") {
+        task.module_id = context.module_id(&module)?;
+    }
+    let mut labels = context.labels_in(args, "labels")?.unwrap_or_else(|| task.label_ids.clone());
+    for id in context.labels_in(args, "add_labels")?.unwrap_or_default() {
+        if !labels.contains(&id) {
+            labels.push(id);
+        }
+    }
+    let removed = context.labels_in(args, "remove_labels")?.unwrap_or_default();
+    labels.retain(|id| !removed.contains(id));
+    let lane = match args.text("status").filter(|word| !word.is_empty()) {
+        Some(word) => Some(context.lane(&word)?.clone()),
+        None => None,
+    };
+    let session = match args.text("agent_session").filter(|word| !word.is_empty()) {
+        Some(word) => Some(parse_session(&word)?),
+        None => None,
+    };
+    if let Some(session) = session {
+        if !session.holds() {
+            return Err(invalid(
+                "agent_session takes working or blocked. Use release_task to hand an item back.".to_string(),
+            ));
+        }
+        if !saved.agent_session.holds() {
+            return Err(invalid("No agent holds this item. Claim it first with claim_task.".to_string()));
+        }
+    }
+    let agent = args.name("agent")?;
+    let claim = args.name("claim")?;
+    if session.is_some() && (agent.is_none() || claim.is_none()) {
+        return Err(invalid(
+            "agent_session needs agent and claim: your agent name and the claim key claim_task gave you.".to_string(),
+        ));
+    }
+
+    if task != saved {
+        task = tx.update_task(task)?;
+    }
+    let mut old_labels = saved.label_ids.clone();
+    old_labels.sort();
+    let mut new_labels = labels.clone();
+    new_labels.sort();
+    if old_labels != new_labels {
+        task = tx.set_task_labels(&task.id, &labels)?;
+    }
+    if let Some(session) = session {
+        task = tx.set_agent_session(&task.id, session, agent.as_deref(), claim.as_deref())?;
+    }
+    if let Some(lane) = lane {
+        if lane.id != task.lane_id {
+            task = tx.move_task(&task.id, &lane.id, 0)?;
+        }
+    }
+    Ok(context.task_json(&task, true))
+}
+
+fn claim_task(tx: &mut Tx<'_>, args: &Args<'_>) -> Result<Value, CoreError> {
+    let (context, task) = find_task(tx.state, &args.required("id")?)?;
+    let Some(agent) = args.name("agent")? else { return Err(invalid("'agent' is required.".to_string())) };
+    let claim = args.name("claim")?;
+    let claimed = tx.claim_task(&task.id, &agent, claim.as_deref(), args.flag("force"))?;
+    // The key goes only to the session that claimed: lists and get_task never show it.
+    let mut fields = context.task_fields(&claimed, true);
+    fields.push(("claim", text(&claimed.agent_claim)));
+    Ok(object(fields))
+}
+
+fn link_task(tx: &mut Tx<'_>, args: &Args<'_>) -> Result<Value, CoreError> {
+    let (_, source) = find_task(tx.state, &args.required("id")?)?;
+    let word = args.required("kind")?.trim().to_lowercase();
+    let Some(kind) = LinkKind::parse(&word) else {
+        return Err(invalid(format!("Link kind '{word}' is not one of blocks, relates, evidence.")));
+    };
+    let target = args.required("target")?;
+    let link = if kind == LinkKind::Evidence {
+        tx.create_item_link(&source.id, kind, None, Some(target.as_str()))?
+    } else {
+        let (_, target) = find_task(tx.state, &target)?;
+        tx.create_item_link(&source.id, kind, Some(target.id.as_str()), None)?
+    };
+    Ok(link_json(tx.state, &source.id, &link))
+}
+
+fn unlink_task(tx: &mut Tx<'_>, args: &Args<'_>) -> Result<Value, CoreError> {
+    let (_, task) = find_task(tx.state, &args.required("id")?)?;
+    let link_id = args.required("link_id")?;
+    if !tx.state.links_of(&task.id).iter().any(|link| link.id == link_id) {
+        return Err(CoreError::not_found(&link_id));
+    }
+    tx.delete_item_link(&link_id)?;
+    Ok(object(vec![("unlinked", Value::Text(link_id))]))
+}
+
+// Projects, lanes, labels and modules
+
+fn create_project(tx: &mut Tx<'_>, args: &Args<'_>) -> Result<Value, CoreError> {
+    let color = known_color(args, &PROJECT_COLORS, "project")?;
+    let created = tx.create_project(&args.required("name")?, &args.text("key").unwrap_or_default())?;
+    let project = Project {
+        icon: args.text("icon").unwrap_or_default().trim().to_string(),
+        color: if color.is_empty() { created.color.clone() } else { color },
+        ..created
+    };
+    tx.put(Row::Project(project.clone()));
+    Ok(project_json(tx.state, &project))
+}
+
+fn update_project(tx: &mut Tx<'_>, args: &Args<'_>) -> Result<Value, CoreError> {
+    let mut project = project_by_key(tx.state, &args.required("project")?)?;
+    if let Some(name) = args.text("name") {
+        project.name = name;
+    }
+    if let Some(key) = args.text("key") {
+        project.key = key;
+    }
+    if let Some(icon) = args.text("icon") {
+        project.icon = icon;
+    }
+    if let Some(notes) = args.text("notes") {
+        project.notes = notes;
+    }
+    // An empty color keeps the saved one.
+    project.color = known_color(args, &PROJECT_COLORS, "project")?;
+    let project = tx.update_project(project)?;
+    Ok(project_json(tx.state, &project))
+}
+
+/// The board position, counting from 0 after the backlog.
+fn lane_index(args: &Args<'_>) -> Result<Option<usize>, CoreError> {
+    match args.filled("index") {
+        Some(word) => match word.trim().parse::<u32>() {
+            Ok(index) => Ok(Some(index as usize)),
+            Err(_) => Err(invalid("--index takes a position, 0 or more.".to_string())),
+        },
+        None => Ok(None),
+    }
+}
+
+fn create_lane(tx: &mut Tx<'_>, args: &Args<'_>) -> Result<Value, CoreError> {
+    let context = Context::load(tx.state, project_by_key(tx.state, &args.required("project")?)?);
+    let name = args.required("name")?;
+    let others = context.lanes.iter().map(|lane| lane.name.clone()).collect();
+    check_name_is_free(others, &name, "Lane", &context.project.key)?;
+    let status = board_status(&args.required("status")?)?;
+    let index = lane_index(args)?;
+    let lane = tx.create_lane(&context.project.id, &name, status)?;
+    if let Some(index) = index {
+        tx.move_lane(&lane.id, index)?;
+    }
+    Ok(project_json(tx.state, &context.project))
+}
+
+fn update_lane(tx: &mut Tx<'_>, args: &Args<'_>) -> Result<Value, CoreError> {
+    let context = Context::load(tx.state, project_by_key(tx.state, &args.required("project")?)?);
+    let lane = context.named_lane(&args.required("lane")?)?;
+    let name = args.text("name").filter(|name| !same_name(&lane.name, name));
+    if let Some(name) = &name {
+        let others = context.lanes.iter().filter(|other| other.id != lane.id).map(|other| other.name.clone()).collect();
+        check_name_is_free(others, name, "Lane", &context.project.key)?;
+    }
+    let status = match args.filled("status") {
+        Some(word) => Some(board_status(&word)?),
+        None => None,
+    };
+    let index = lane_index(args)?;
+    if let Some(name) = name {
+        tx.rename_lane(&lane.id, &name)?;
+    }
+    if let Some(status) = status {
+        if status != lane.status {
+            tx.set_lane_status(&lane.id, status)?;
+        }
+    }
+    if let Some(index) = index {
+        tx.move_lane(&lane.id, index)?;
+    }
+    Ok(project_json(tx.state, &context.project))
+}
+
+fn label_json(key: &str, label: &TaskLabel) -> Value {
+    object(vec![
+        ("id", text(&label.id)),
+        ("project", text(key)),
+        ("name", text(&label.name)),
+        ("color", text(&label.color)),
+    ])
+}
+
+fn module_json(key: &str, module: &Module) -> Value {
+    object(vec![
+        ("id", text(&module.id)),
+        ("project", text(key)),
+        ("name", text(&module.name)),
+        ("description", text(&module.description)),
+    ])
+}
+
+fn create_label(tx: &mut Tx<'_>, args: &Args<'_>) -> Result<Value, CoreError> {
+    let context = Context::load(tx.state, project_by_key(tx.state, &args.required("project")?)?);
+    let name = required_text(&args.required("name")?, "Label name")?;
+    let others = context.labels.iter().map(|label| label.name.clone()).collect();
+    check_name_is_free(others, &name, "Label", &context.project.key)?;
+    let color = known_color(args, &LABEL_COLORS, "label")?;
+    let color = if color.is_empty() { "blue" } else { color.as_str() };
+    let label = tx.create_label(&context.project.id, &name, color)?;
+    Ok(label_json(&context.project.key, &label))
+}
+
+fn update_label(tx: &mut Tx<'_>, args: &Args<'_>) -> Result<Value, CoreError> {
+    let context = Context::load(tx.state, project_by_key(tx.state, &args.required("project")?)?);
+    let label = context.label(&args.required("label")?)?;
+    let name = args.text("name").unwrap_or_else(|| label.name.clone());
+    let others = context.labels.iter().filter(|other| other.id != label.id).map(|other| other.name.clone()).collect();
+    check_name_is_free(others, &name, "Label", &context.project.key)?;
+    let color = known_color(args, &LABEL_COLORS, "label")?;
+    let color = if color.is_empty() { label.color.as_str() } else { color.as_str() };
+    let saved = tx.update_label(&label.id, &name, color)?;
+    Ok(label_json(&context.project.key, &saved))
+}
+
+fn create_module(tx: &mut Tx<'_>, args: &Args<'_>) -> Result<Value, CoreError> {
+    let context = Context::load(tx.state, project_by_key(tx.state, &args.required("project")?)?);
+    let name = required_text(&args.required("name")?, "Module name")?;
+    let others = context.modules.iter().map(|module| module.name.clone()).collect();
+    check_name_is_free(others, &name, "Module", &context.project.key)?;
+    let description = args.text("description").unwrap_or_default();
+    let module = tx.create_module(&context.project.id, &name, &description)?;
+    Ok(module_json(&context.project.key, &module))
+}
+
+fn update_module(tx: &mut Tx<'_>, args: &Args<'_>) -> Result<Value, CoreError> {
+    let context = Context::load(tx.state, project_by_key(tx.state, &args.required("project")?)?);
+    let module = context.module(&args.required("module")?)?;
+    let name = args.text("name").unwrap_or_else(|| module.name.clone());
+    let others = context.modules.iter().filter(|other| other.id != module.id).map(|other| other.name.clone()).collect();
+    check_name_is_free(others, &name, "Module", &context.project.key)?;
+    let description = args.text("description").unwrap_or_else(|| module.description.clone());
+    let saved = tx.update_module(&module.id, &name, &description)?;
+    Ok(module_json(&context.project.key, &saved))
+}
+
+/// Adds an export file's items, overwriting those with the same id, or with `replace` deletes
+/// everything first.
+fn import_data(tx: &mut Tx<'_>, args: &Args<'_>) -> Result<Value, CoreError> {
+    let path = args.required("file")?;
+    let json = std::fs::read_to_string(path.as_str())
+        .map_err(|error| CoreError::Storage { message: format!("Couldn't read {path}: {error}.") })?;
+    let replace = args.flag("replace");
+    let mode = if replace { ImportMode::Replace } else { ImportMode::Merge };
+    let summary = tx.import(&ExportFile::parse(&json)?, mode)?;
+    Ok(object(vec![
+        ("imported", Value::Text(path)),
+        ("mode", text(if replace { "replace" } else { "merge" })),
+        ("projects", Value::Int(summary.projects as i64)),
+        ("tasks", Value::Int(summary.tasks as i64)),
+    ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::IN_MEMORY;
+
+    fn run(store: &mut Store, tool: &str, args: &str) -> Result<Value, String> {
+        call(store, tool, &Value::parse(args).unwrap()).map_err(|error| error.to_string())
+    }
+
+    fn field(answer: &Value, name: &str) -> String {
+        answer.get(name).unwrap().compact()
+    }
+
+    fn board() -> Store {
+        let mut store = Store::open(IN_MEMORY).unwrap();
+        run(&mut store, "create_project", r#"{"name":"Website","key":"WEB"}"#).unwrap();
+        run(&mut store, "create_label", r#"{"project":"WEB","name":"Bug"}"#).unwrap();
+        store
+    }
+
+    #[test]
+    fn a_task_from_start_to_finish() {
+        let mut store = board();
+        let added = run(&mut store, "create_task", r#"{"project":"web","title":"Fix","labels":["bug"],"due":"2027-01-02"}"#);
+        let added = added.unwrap();
+        assert_eq!((field(&added, "id"), field(&added, "lane")), ("\"WEB-1\"".to_string(), "\"To Do\"".to_string()));
+        assert_eq!(field(&added, "labels"), r#"["Bug"]"#);
+        assert_eq!(field(&run(&mut store, "next_task", "{}").unwrap(), "id"), "\"WEB-1\"");
+        let claimed = run(&mut store, "claim_task", r#"{"id":"WEB-1","agent":"claude"}"#).unwrap();
+        assert_eq!(field(&claimed, "status"), "\"doing\"");
+        assert!(run(&mut store, "get_task", r#"{"id":"WEB-1"}"#).unwrap().get("claim").is_none());
+        assert!(run(&mut store, "claim_task", r#"{"id":"WEB-1","agent":"codex"}"#).is_err());
+        run(&mut store, "update_task", r#"{"id":"WEB-1","status":"done","append_notes":"Did it"}"#).unwrap();
+        assert_eq!(run(&mut store, "list_tasks", r#"{"project":"WEB"}"#), Ok(Value::Array(Vec::new())));
+        let done = run(&mut store, "list_tasks", r#"{"project":"WEB","status":"done"}"#).unwrap();
+        assert!(done.compact().contains(r#""has_notes":true"#));
+    }
+
+    #[test]
+    fn a_call_that_fails_halfway_saves_nothing() {
+        let mut store = board();
+        run(&mut store, "create_task", r#"{"project":"WEB","title":"Old"}"#).unwrap();
+        run(&mut store, "claim_task", r#"{"id":"WEB-1","agent":"claude"}"#).unwrap();
+        let args = r#"{"id":"WEB-1","title":"New","agent_session":"blocked","agent":"claude","claim":"wrong"}"#;
+        assert!(run(&mut store, "update_task", args).is_err());
+        assert_eq!(field(&run(&mut store, "get_task", r#"{"id":"WEB-1"}"#).unwrap(), "title"), "\"Old\"");
+    }
+
+    #[test]
+    fn a_batch_is_all_or_nothing() {
+        let mut store = board();
+        let calls = |second: &str| {
+            let first = r#"{"tool":"create_task","args":{"project":"WEB","title":"One"}}"#;
+            vec![Value::parse(first).unwrap(), Value::parse(second).unwrap()]
+        };
+        let failed = run_batch(&mut store, &calls(r#"{"tool":"get_task","args":{"id":"$1.nothing"}}"#));
+        assert_eq!(
+            failed.unwrap_err().to_string(),
+            "Call 2 (get_task): Call 1's answer has no nothing. Nothing was saved."
+        );
+        assert_eq!(run(&mut store, "list_tasks", r#"{"project":"WEB"}"#), Ok(Value::Array(Vec::new())));
+        let answers = run_batch(&mut store, &calls(r#"{"tool":"update_task","args":{"id":"$1.id","status":"done"}}"#));
+        assert_eq!(field(&answers.unwrap()[1], "status"), "\"done\"");
+    }
+}

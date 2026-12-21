@@ -1,0 +1,357 @@
+//! Turns `rattleboard edit WEB-12 --title X --add-label Bug` into a tool and its arguments. Port of
+//! `parse_command` in OpenBoard's `agent.rs`.
+
+use board::error::CoreError;
+use board::json::Value;
+
+#[derive(Debug, PartialEq)]
+pub enum Command {
+    Help,
+    Version,
+    Tool(&'static str, Value),
+    /// Tool calls as JSON lines on stdin, run in one transaction.
+    Batch,
+}
+
+/// OpenBoard commands that aren't ported.
+const MISSING: [&str; 13] = [
+    "mcp", "repository", "import-file", "restore-change", "connect", "connections", "connect-state", "disconnect",
+    "changes", "apply", "discard-changes", "connector-state", "connector",
+];
+
+struct Words<'a> {
+    command: &'a str,
+    given: Vec<String>,
+    options: Vec<(String, Value)>,
+}
+
+fn invalid(message: String) -> CoreError {
+    CoreError::invalid(message)
+}
+
+fn text(value: &str) -> Value {
+    Value::Text(value.to_string())
+}
+
+/// An argument that is an option name (`--force`), not a value. Values like `--- notes` or `-1` pass.
+fn looks_like_option(value: &str) -> bool {
+    match value.strip_prefix("--") {
+        Some(name) => {
+            name.starts_with(|c: char| c.is_ascii_lowercase()) && name.chars().all(|c| c.is_ascii_lowercase() || c == '-')
+        }
+        None => false,
+    }
+}
+
+impl<'a> Words<'a> {
+    fn read(command: &'a str, rest: &[String]) -> Result<Words<'a>, CoreError> {
+        let mut words = Words { command, given: Vec::new(), options: Vec::new() };
+        let mut index = 0;
+        while index < rest.len() {
+            let arg = &rest[index];
+            index += 1;
+            let Some(name) = arg.strip_prefix("--") else {
+                words.given.push(arg.clone());
+                continue;
+            };
+            let key = name.replace('-', "_");
+            match key.as_str() {
+                "all" | "top" | "yes" | "archived" | "force" | "replace" | "blocked" => {
+                    words.set(&key, Value::Bool(true));
+                }
+                "no_due" => words.set("due", text("")),
+                "no_commit_id" => words.set("commit_id", text("")),
+                "no_module" => words.set("module", text("")),
+                _ => {
+                    let value = match rest.get(index) {
+                        Some(value) if !looks_like_option(value) => value.as_str(),
+                        _ => return Err(invalid(format!("--{name} needs a value."))),
+                    };
+                    index += 1;
+                    match key.as_str() {
+                        "label" | "labels" => words.add_labels("labels", value),
+                        "add_label" | "add_labels" => words.add_labels("add_labels", value),
+                        "remove_label" | "remove_labels" => words.add_labels("remove_labels", value),
+                        "limit" => {
+                            let limit = value.parse::<u64>().map_err(|_| invalid("--limit takes a number.".to_string()))?;
+                            words.set(&key, Value::Int(limit.min(i64::MAX as u64) as i64));
+                        }
+                        _ => words.set(&key, text(value)),
+                    }
+                }
+            }
+        }
+        Ok(words)
+    }
+
+    fn set(&mut self, key: &str, value: Value) {
+        self.take(key);
+        self.options.push((key.to_string(), value));
+    }
+
+    fn take(&mut self, key: &str) -> Option<Value> {
+        let index = self.options.iter().position(|option| option.0.as_str() == key)?;
+        Some(self.options.remove(index).1)
+    }
+
+    /// Label options repeat, and one may hold several names between commas.
+    fn add_labels(&mut self, key: &str, value: &str) {
+        let mut names = match self.take(key) {
+            Some(Value::Array(names)) => names,
+            _ => Vec::new(),
+        };
+        for name in value.split(',') {
+            names.push(text(name.trim()));
+        }
+        self.set(key, Value::Array(names));
+    }
+
+    fn need(&self, count: usize, usage: &str) -> Result<(), CoreError> {
+        if self.given.len() < count {
+            return Err(invalid(format!("Usage: rattleboard {} {usage}", self.command)));
+        }
+        Ok(())
+    }
+
+    /// For commands that take no more words, so a stray one (`--force false`) is refused instead of
+    /// dropped.
+    fn exactly(&self, count: usize, usage: &str) -> Result<(), CoreError> {
+        self.need(count, usage)?;
+        match self.given.get(count) {
+            Some(extra) => {
+                Err(invalid(format!("Unexpected '{extra}'. Usage: rattleboard {} {usage}", self.command)))
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Makes the words the values of `keys`, in order. The last key takes all the words that are left.
+    fn name(&mut self, keys: &[&str]) {
+        for (index, key) in keys.iter().enumerate() {
+            let value = if index + 1 == keys.len() { self.given[index..].join(" ") } else { self.given[index].clone() };
+            self.set(*key, Value::Text(value));
+        }
+    }
+}
+
+pub fn parse_command(args: &[String]) -> Result<Command, CoreError> {
+    let Some(command) = args.first() else { return Ok(Command::Help) };
+    if MISSING.contains(&command.as_str()) {
+        return Err(invalid(format!("Rattleboard doesn't have '{command}' yet. Run `rattleboard help`.")));
+    }
+    let mut words = Words::read(command, &args[1..])?;
+    let tool = match command.as_str() {
+        "help" | "--help" | "-h" => return Ok(Command::Help),
+        "version" | "--version" => return Ok(Command::Version),
+        "projects" => "list_projects",
+        "tasks" => {
+            words.need(1, "<PROJECT> [--status S] [--label L] [--module M] [--agent A] [--session S] [--all]")?;
+            words.given.truncate(1);
+            words.name(&["project"]);
+            if words.take("all").is_some() {
+                words.set("include_done", Value::Bool(true));
+            }
+            "list_tasks"
+        }
+        "next" => {
+            words.given.truncate(1);
+            if !words.given.is_empty() {
+                words.name(&["project"]);
+            }
+            if let Some(Value::Array(labels)) = words.take("labels") {
+                if let Some(first) = labels.into_iter().next() {
+                    words.set("label", first);
+                }
+            }
+            "next_task"
+        }
+        "show" => {
+            words.exactly(1, "<ID>")?;
+            words.name(&["id"]);
+            "get_task"
+        }
+        "history" => {
+            words.exactly(1, "<ID> [--actor NAME]")?;
+            words.name(&["id"]);
+            "get_history"
+        }
+        "search" => {
+            words.need(1, "<WORDS> [--limit N]")?;
+            words.name(&["query"]);
+            "search_tasks"
+        }
+        "add" => {
+            words.need(
+                2,
+                "<PROJECT> <TITLE> [--notes …] [--status …] [--priority …] [--type …] [--due …] [--label …] [--module …]",
+            )?;
+            words.name(&["project", "title"]);
+            "create_task"
+        }
+        "label-add" => {
+            words.need(2, "<PROJECT> <NAME> [--color blue]")?;
+            words.name(&["project", "name"]);
+            "create_label"
+        }
+        "module-add" => {
+            words.need(2, "<PROJECT> <NAME> [--description …]")?;
+            words.name(&["project", "name"]);
+            "create_module"
+        }
+        "project-add" => {
+            words.need(1, "<NAME> [--key WEB] [--icon …] [--color blue]")?;
+            words.name(&["name"]);
+            "create_project"
+        }
+        "project-edit" => {
+            words.exactly(1, "<PROJECT> [--name …] [--key …] [--icon …] [--color …] [--notes …]")?;
+            words.name(&["project"]);
+            "update_project"
+        }
+        "lane-add" => {
+            words.need(2, "<PROJECT> <NAME> --status todo|doing|done [--index N]")?;
+            words.name(&["project", "name"]);
+            "create_lane"
+        }
+        "lane-edit" => {
+            words.exactly(2, "<PROJECT> <LANE> [--name …] [--status todo|doing|done] [--index N]")?;
+            words.name(&["project", "lane"]);
+            "update_lane"
+        }
+        "label-edit" => {
+            words.exactly(2, "<PROJECT> <LABEL> [--name …] [--color …]")?;
+            words.name(&["project", "label"]);
+            "update_label"
+        }
+        "module-edit" => {
+            words.exactly(2, "<PROJECT> <MODULE> [--name …] [--description …]")?;
+            words.name(&["project", "module"]);
+            "update_module"
+        }
+        "edit" => {
+            words.need(1, "<ID> [--title …] [--notes …] [--append-notes …] [--status …] [--priority …] [--label …] …")?;
+            words.given.truncate(1);
+            words.name(&["id"]);
+            "update_task"
+        }
+        "move" => {
+            words.need(2, "<ID> <LANE OR STATUS>")?;
+            words.name(&["id", "status"]);
+            "update_task"
+        }
+        "done" => {
+            words.exactly(1, "<ID>")?;
+            words.name(&["id"]);
+            words.set("status", text("done"));
+            "update_task"
+        }
+        "claim" => {
+            words.exactly(1, "<ID> --agent <NAME> [--claim <KEY>] [--force]")?;
+            words.name(&["id"]);
+            "claim_task"
+        }
+        "release" => {
+            words.exactly(1, "<ID> [--agent <NAME> --claim <KEY>]")?;
+            words.name(&["id"]);
+            "release_task"
+        }
+        "archive" | "restore" => {
+            words.exactly(1, "<ID>")?;
+            words.name(&["id"]);
+            if command.as_str() == "archive" { "archive_task" } else { "restore_task" }
+        }
+        "link" => {
+            words.need(3, "<ID> <blocks|relates|evidence> <TARGET>")?;
+            words.name(&["id", "kind", "target"]);
+            "link_task"
+        }
+        "unlink" => {
+            words.need(2, "<ID> <LINK_ID>")?;
+            words.given.truncate(2);
+            words.name(&["id", "link_id"]);
+            "unlink_task"
+        }
+        "delete" => {
+            words.exactly(1, "<ID> --yes")?;
+            if words.take("yes").is_none() {
+                let id = &words.given[0];
+                return Err(invalid(format!(
+                    "Deleting {id} can't be undone. Run `rattleboard delete {id} --yes` to confirm."
+                )));
+            }
+            words.name(&["id"]);
+            "delete_task"
+        }
+        "batch" => {
+            words.exactly(0, "< CALLS (JSON lines: {\"tool\": \"update_task\", \"args\": {…}})")?;
+            if let Some((key, _)) = words.options.first() {
+                let option = key.replace('_', "-");
+                return Err(invalid(format!("Unexpected --{option}. Usage: rattleboard batch < CALLS")));
+            }
+            return Ok(Command::Batch);
+        }
+        "export" => {
+            words.exactly(words.given.len().min(1), "[FILE] [--project PROJECT]")?;
+            if !words.given.is_empty() {
+                words.name(&["file"]);
+            }
+            "export_data"
+        }
+        "import" => {
+            words.exactly(1, "<FILE> [--replace --yes]")?;
+            let sure = words.take("yes").is_some();
+            if words.options.iter().any(|option| option.0.as_str() == "replace") && !sure {
+                let file = &words.given[0];
+                return Err(invalid(format!(
+                    "--replace deletes everything in the store before loading {file}, and can't be undone. Run \
+                     `rattleboard import {file} --replace --yes` to confirm, or leave out --replace to add to it."
+                )));
+            }
+            words.name(&["file"]);
+            "import_data"
+        }
+        other => return Err(invalid(format!("Unknown command '{other}'. Run `rattleboard help`."))),
+    };
+    Ok(Command::Tool(tool, Value::Object(words.options)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(line: &[&str]) -> String {
+        let args: Vec<String> = line.iter().map(|word| word.to_string()).collect();
+        match parse_command(&args) {
+            Ok(Command::Tool(tool, options)) => format!("{tool} {}", options.sorted().compact()),
+            Ok(other) => format!("{other:?}"),
+            Err(error) => error.to_string(),
+        }
+    }
+
+    #[test]
+    fn words_and_options_become_arguments() {
+        assert_eq!(parsed(&[]), "Help");
+        assert_eq!(
+            parsed(&["add", "WEB", "Fix", "it", "--label", "Bug, UI", "--label", "Old", "--top"]),
+            r#"create_task {"labels":["Bug","UI","Old"],"project":"WEB","title":"Fix it","top":true}"#
+        );
+        assert_eq!(
+            parsed(&["edit", "WEB-1", "--no-due", "--append-notes", "- one"]),
+            r#"update_task {"append_notes":"- one","due":"","id":"WEB-1"}"#
+        );
+        assert_eq!(parsed(&["next", "--label", "Bug"]), r#"next_task {"label":"Bug"}"#);
+        assert_eq!(parsed(&["edit", "WEB-1", "--title", "--top"]), "--title needs a value.");
+        assert_eq!(parsed(&["show"]), "Usage: rattleboard show <ID>");
+        assert_eq!(parsed(&["done", "WEB-1", "now"]), "Unexpected 'now'. Usage: rattleboard done <ID>");
+        assert_eq!(parsed(&["export"]), "export_data {}");
+        assert_eq!(parsed(&["mcp"]), "Rattleboard doesn't have 'mcp' yet. Run `rattleboard help`.");
+    }
+
+    #[test]
+    fn destroying_needs_yes() {
+        assert!(parsed(&["delete", "WEB-1"]).contains("can't be undone"));
+        assert_eq!(parsed(&["delete", "WEB-1", "--yes"]), r#"delete_task {"id":"WEB-1"}"#);
+        assert!(parsed(&["import", "a.json", "--replace"]).contains("can't be undone"));
+        assert_eq!(parsed(&["import", "a.json", "--replace", "--yes"]), r#"import_data {"file":"a.json","replace":true}"#);
+    }
+}
