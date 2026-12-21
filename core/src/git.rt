@@ -1,0 +1,174 @@
+//! Links to a local Git repository and its commits. Port of OpenBoard's `git.rs`. Rattle's library
+//! can't start a program, so `git/git_runner.rs` runs `git`.
+
+use crate::error::CoreError;
+use crate::model::validate_commit_metadata;
+
+#[rust_path = "git_runner"]
+extern "Rust" {
+    type Answer: Drop;
+
+    #[rust_name = "run"]
+    fn run_git(path: &str, args: &str) -> Answer;
+
+    fn status(answer: &Answer) -> u8;
+
+    fn text(answer: &Answer) -> &str;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Commit {
+    pub id: String,
+    /// When it was committed, in strict ISO 8601 with its own UTC offset.
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitDetails {
+    pub id: String,
+    /// The message and the changed files, as `git show --stat` prints them.
+    pub text: String,
+    pub github_url: Option<String>,
+}
+
+fn invalid(message: &str) -> CoreError {
+    CoreError::invalid(message.to_string())
+}
+
+fn run(path: &str, args: &[&str]) -> Result<String, CoreError> {
+    let answer = run_git(path, &args.join("\0"));
+    match status(&answer) {
+        0 => Ok(text(&answer).to_string()),
+        1 => Err(invalid(
+            "Git could not resolve this repository or commit. Check the local repository path and use an unambiguous commit ID.",
+        )),
+        2 => Err(invalid("Git could not be started. Install Git and try again.")),
+        _ => Err(invalid("Git returned invalid text.")),
+    }
+}
+
+/// The top folder of the repository that `path` is in.
+pub fn repository(path: &str) -> Result<String, CoreError> {
+    if !path.starts_with('/') {
+        return Err(invalid("Choose an absolute local Git repository path."));
+    }
+    run(path, &["rev-parse", "--show-toplevel"])
+}
+
+/// The commit that `id`, all or the start of its hash, names in the repository at `path`.
+pub fn resolve(path: &str, id: &str) -> Result<Commit, CoreError> {
+    if id.len() < 4 || id.len() > 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(invalid("Enter at least four hexadecimal characters of a Git commit ID."));
+    }
+    let object = format!("{id}^{{commit}}");
+    let full = run(path, &["rev-parse", "--verify", "--end-of-options", &object])?;
+    let timestamp = run(path, &["show", "--no-patch", "--no-notes", "--format=%cI", &full, "--"])?;
+    // Git writes UTC as `Z`. OpenBoard refuses that, also in export files, so it is kept as an offset.
+    let timestamp = match timestamp.strip_suffix('Z') {
+        Some(time) => format!("{time}+00:00"),
+        None => timestamp,
+    };
+    validate_commit_metadata(Some(full.as_str()), Some(timestamp.as_str()))?;
+    Ok(Commit { id: full, timestamp })
+}
+
+pub fn details(path: &str, id: &str) -> Result<CommitDetails, CoreError> {
+    let commit = resolve(path, id)?;
+    let text = run(
+        path,
+        &[
+            "show", "--no-ext-diff", "--no-textconv", "--no-notes", "--format=fuller", "--abbrev-commit", "--abbrev=7",
+            "--date=iso-strict", "--stat", &commit.id, "--",
+        ],
+    )?;
+    let github_url = match run(path, &["remote", "get-url", "origin"]) {
+        Ok(remote) => github_commit_url(&remote, &commit.id),
+        Err(_) => None,
+    };
+    Ok(CommitDetails { id: commit.id, text, github_url })
+}
+
+fn github_commit_url(remote: &str, id: &str) -> Option<String> {
+    let hosts = ["git@github.com:", "https://github.com/", "ssh://git@github.com/", "http://github.com/"];
+    let path = hosts.iter().find_map(|host| remote.strip_prefix(*host))?;
+    let path = path.trim_end_matches('/').trim_end_matches(".git");
+    let is_name = |part: &str| {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+    };
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() != 2 || !parts.iter().all(|part| is_name(part)) {
+        return None;
+    }
+    Some(format!("https://github.com/{path}/commit/{id}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::json::Value;
+    use crate::store::{IN_MEMORY, Store};
+    use crate::tools;
+
+    #[test]
+    fn only_github_remotes_make_links() {
+        let url = |remote: &str| github_commit_url(remote, "abcd");
+        let link = Some("https://github.com/example/project/commit/abcd".to_string());
+        assert_eq!(url("git@github.com:example/project.git"), link);
+        assert_eq!(url("https://github.com/example/project/"), link);
+        assert_eq!(url("https://example.com/private/repo"), None);
+        assert_eq!(url("https://github.com/a/../repo"), None);
+        assert_eq!(url("https://github.com/a/b?c"), None);
+    }
+
+    #[test]
+    fn a_task_links_to_a_commit() {
+        let path = format!("/tmp/rattleboard-git-{}", crate::edit::new_id().unwrap());
+        std::fs::create_dir(&path).unwrap();
+        run(&path, &["init", "--quiet"]).unwrap();
+        run(
+            &path,
+            &[
+                "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c",
+                "core.hooksPath=/dev/null", "commit", "--quiet", "--allow-empty", "-m", "Fixture",
+            ],
+        )
+        .unwrap();
+        let id = run(&path, &["rev-parse", "HEAD"]).unwrap();
+        let tree = run(&path, &["rev-parse", "HEAD^{tree}"]).unwrap();
+        assert!(resolve(&path, &tree).is_err());
+
+        let mut store = Store::open(IN_MEMORY).unwrap();
+        let mut call = |tool: &str, args: String| tools::call(&mut store, tool, &Value::parse(&args).unwrap());
+        call("create_project", r#"{"name":"Website","key":"WEB"}"#.to_string()).unwrap();
+        let add = format!(r#"{{"project":"WEB","title":"Ship","commit_id":"{}"}}"#, &id[..7]);
+        assert!(call("create_task", add.clone()).is_err());
+        call("set_project_repository", format!(r#"{{"project":"WEB","path":"{path}"}}"#)).unwrap();
+        let added = call("create_task", add).unwrap();
+        assert_eq!(added.get("commit_id").unwrap().as_text(), Some(id.as_str()));
+        // The test runs in UTC.
+        assert!(added.get("commit_date").unwrap().as_text().unwrap().ends_with("+00:00"));
+        let shown = call("get_commit", r#"{"id":"WEB-1"}"#.to_string()).unwrap();
+        assert!(shown.get("text").unwrap().as_text().unwrap().contains("Fixture"));
+        assert!(!call("export_data", "{}".to_string()).unwrap().compact().contains("rattleboard-git-"));
+
+        // The link stays without the repository, and can still be cleared.
+        call("set_project_repository", r#"{"project":"WEB","path":""}"#.to_string()).unwrap();
+        call("update_task", r#"{"id":"WEB-1","title":"Shipped"}"#.to_string()).unwrap();
+        assert!(call("get_commit", r#"{"id":"WEB-1"}"#.to_string()).is_err());
+        let cleared = call("update_task", r#"{"id":"WEB-1","commit_id":""}"#.to_string()).unwrap();
+        assert_eq!(cleared.get("commit_date"), Some(&Value::Null));
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    #[test]
+    fn what_cant_be_a_commit_never_reaches_git() {
+        for id in ["", "abc", "HEAD", "--help", "$(id)", "abcd\0--help"] {
+            assert!(resolve("/", id).unwrap_err().to_string().starts_with("Enter at least four"));
+        }
+        assert!(repository("here").is_err());
+        assert!(repository("/nonexistent").is_err());
+    }
+}

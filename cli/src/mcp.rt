@@ -126,7 +126,7 @@ mod tests {
     fn every_offered_tool_exists() {
         let mut store = Store::open(IN_MEMORY).unwrap();
         let tools = offered_tools().unwrap();
-        assert_eq!(tools.len(), 18);
+        assert_eq!(tools.len(), 19);
         for tool in &tools {
             let name = tool.get("name").unwrap().as_text().unwrap();
             assert!(tool.get("description").is_some() && tool.get("inputSchema").is_some());

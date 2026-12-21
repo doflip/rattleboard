@@ -9,6 +9,7 @@ use claims::{Changing, Claiming};
 
 use crate::clock::Clock;
 use crate::error::CoreError;
+use crate::git;
 use crate::json::{Json, Value};
 use crate::model::{
     AgentSession, Cycle, DEFAULT_THEME_INTENSITY, ItemLink, Lane, LinkKind, Module, PROJECT_COLORS, Pin, PinKind,
@@ -16,7 +17,7 @@ use crate::model::{
     normalize_claim_key, normalized_key, normalized_theme_colors, required_text, suggested_key, validate_cycle_dates,
     validate_date,
 };
-use crate::state::{Counter, Deletion, HistoryEntry, Meta, Op, Row, State, Table};
+use crate::state::{Counter, Deletion, HistoryEntry, Meta, Op, Repository, Row, State, Table};
 
 const DEFAULT_LANES: [(&str, TaskStatus); 4] = [
     ("Backlog", TaskStatus::Backlog),
@@ -225,7 +226,21 @@ impl<'a> Tx<'a> {
             self.delete(Table::Module, &row.id);
         }
         self.delete(Table::Counter, id);
+        self.delete(Table::Repository, id);
         self.delete(Table::Project, id);
+    }
+
+    /// Links the project to the Git repository that `path` is in. An empty path unlinks it; commits
+    /// that tasks already link to stay.
+    pub fn set_project_repository(&mut self, project_id: &str, path: &str) -> Result<(), CoreError> {
+        self.state.project(project_id)?;
+        if path.trim().is_empty() {
+            self.delete(Table::Repository, project_id);
+        } else {
+            let path = git::repository(path.trim())?;
+            self.put(Row::Repository(Repository { project_id: project_id.to_string(), path }));
+        }
+        Ok(())
     }
 
     fn key_is_taken(&self, key: &str, project_id: &str) -> bool {
@@ -643,7 +658,8 @@ impl<'a> Tx<'a> {
         } else if task.commit_id.as_deref().unwrap_or("").is_empty() {
             (None, None)
         } else {
-            return Err(CoreError::invalid("Rattleboard can't link Git commits yet.".to_string()));
+            let commit = self.state.resolve_commit(&saved.project_id, task.commit_id.as_deref().unwrap_or(""))?;
+            (Some(commit.id), Some(commit.timestamp))
         };
         if let Some(cycle_id) = &task.cycle_id {
             if self.state.cycle(cycle_id)?.project_id != saved.project_id {

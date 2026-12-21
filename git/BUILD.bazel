@@ -1,0 +1,9 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+# The only Rust in the board: it starts `git`, which Rattle's library can't.
+rust_library(
+    name = "git_runner",
+    srcs = ["git_runner.rs"],
+    edition = "2024",
+    visibility = ["//core:__pkg__"],
+)

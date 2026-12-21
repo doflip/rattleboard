@@ -8,6 +8,7 @@
 
 use crate::edit::Tx;
 use crate::error::CoreError;
+use crate::git::Commit;
 use crate::json::{Value, sorted};
 use crate::load::ImportMode;
 use crate::model::{
@@ -23,8 +24,8 @@ const LABEL_COLORS: [&str; 10] =
     ["indigo", "blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "gray"];
 
 /// Tools that only read, so they don't make other processes wait.
-const READING: [&str; 7] =
-    ["list_projects", "list_tasks", "next_task", "get_task", "search_tasks", "get_history", "export_data"];
+const READING: [&str; 8] =
+    ["list_projects", "list_tasks", "next_task", "get_task", "search_tasks", "get_history", "get_commit", "export_data"];
 
 /// Runs one tool.
 pub fn call(store: &mut Store, tool: &str, args: &Value) -> Result<Value, CoreError> {
@@ -117,6 +118,7 @@ fn read(state: &State, tool: &str, args: &Value) -> Result<Value, CoreError> {
         "get_task" => get_task(state, &args)?,
         "search_tasks" => search_tasks(state, &args)?,
         "get_history" => get_history(state, &args)?,
+        "get_commit" => get_commit(state, &args)?,
         "export_data" => export_data(state, &args)?,
         other => return Err(invalid(format!("Unknown tool '{other}'."))),
     };
@@ -128,7 +130,7 @@ fn edit(tx: &mut Tx<'_>, tool: &str, args: &Value) -> Result<Value, CoreError> {
     let answer = match tool {
         "create_task" => {
             let context = Context::load(tx.state, project_by_key(tx.state, &args.required("project")?)?);
-            let prepared = prepare_task(&context, &args)?;
+            let prepared = prepare_task(tx.state, &context, &args)?;
             save_prepared_task(tx, &context, prepared)?
         }
         "create_tasks" => create_tasks(tx, &args)?,
@@ -160,6 +162,13 @@ fn edit(tx: &mut Tx<'_>, tool: &str, args: &Value) -> Result<Value, CoreError> {
         "update_module" => update_module(tx, &args)?,
         "create_project" => create_project(tx, &args)?,
         "update_project" => update_project(tx, &args)?,
+        "set_project_repository" => {
+            let project = project_by_key(tx.state, &args.required("project")?)?;
+            let path = args.text("path").ok_or_else(|| invalid("path is required (empty unlinks)".to_string()))?;
+            tx.set_project_repository(&project.id, &path)?;
+            let linked = optional(&tx.state.repository_of(&project.id));
+            object(vec![("project", text(&project.key)), ("repository", linked)])
+        }
         "create_lane" => create_lane(tx, &args)?,
         "update_lane" => update_lane(tx, &args)?,
         "import_data" => import_data(tx, &args)?,
@@ -168,7 +177,7 @@ fn edit(tx: &mut Tx<'_>, tool: &str, args: &Value) -> Result<Value, CoreError> {
             tx.restore_change(&change)?;
             object(vec![("restored", Value::Text(change))])
         }
-        "set_project_repository" | "import_file" | "connect_task" | "connector_state"
+        "import_file" | "connect_task" | "connector_state"
         | "discard_changes" | "list_connections" | "set_connection_state" | "disconnect_task" => {
             return Err(invalid(format!("Rattleboard doesn't have '{tool}' yet.")));
         }
@@ -498,8 +507,7 @@ fn project_json(state: &State, project: &Project) -> Value {
         ("name", text(&project.name)),
         ("icon", text(&project.icon)),
         ("color", text(&project.color)),
-        // Linking a Git working tree isn't ported.
-        ("repository", Value::Null),
+        ("repository", optional(&state.repository_of(&project.id))),
         ("open_tasks", Value::Int(open as i64)),
         ("done_tasks", Value::Int((tasks.len() - open) as i64)),
         ("lanes", Value::Array(context.lanes.iter().map(|lane| lane_json(lane)).collect())),
@@ -708,6 +716,21 @@ fn project_history(state: &State, project: &Project, actor: Option<&str>) -> Val
     Value::Array(entries)
 }
 
+/// The commit a task links to: its message, the files it changed, and its page on GitHub.
+fn get_commit(state: &State, args: &Args<'_>) -> Result<Value, CoreError> {
+    let (context, task) = find_task(state, &args.required("id")?)?;
+    let name = context.name_of(&task);
+    let id = task.commit_id.ok_or_else(|| invalid(format!("{name} has no commit.")))?;
+    let commit = state.commit_details(&task.project_id, &id)?;
+    Ok(object(vec![
+        ("id", Value::Text(name)),
+        ("commit_id", Value::Text(commit.id)),
+        ("commit_date", optional(&task.commit_date)),
+        ("github_url", optional(&commit.github_url)),
+        ("text", Value::Text(commit.text)),
+    ]))
+}
+
 fn get_history(state: &State, args: &Args<'_>) -> Result<Value, CoreError> {
     let id = args.required("id")?;
     let actor = args.text("actor").filter(|actor| !actor.is_empty());
@@ -793,7 +816,7 @@ struct PreparedTask {
     priority: Priority,
     kind: TaskKind,
     due_date: Option<String>,
-    commit_id: Option<String>,
+    commit: Option<Commit>,
     module_id: Option<String>,
     labels: Vec<String>,
     top: bool,
@@ -806,7 +829,7 @@ fn refuse_commit_date(args: &Args<'_>) -> Result<(), CoreError> {
     Ok(())
 }
 
-fn prepare_task(context: &Context, args: &Args<'_>) -> Result<PreparedTask, CoreError> {
+fn prepare_task(state: &State, context: &Context, args: &Args<'_>) -> Result<PreparedTask, CoreError> {
     let title = required_text(&args.required("title")?, "Task title")?;
     let lane = match args.text("status").filter(|word| !word.is_empty()) {
         Some(word) => context.lane(&word)?,
@@ -824,6 +847,10 @@ fn prepare_task(context: &Context, args: &Args<'_>) -> Result<PreparedTask, Core
         validate_date(due)?;
     }
     refuse_commit_date(args)?;
+    let commit = match args.filled("commit_id") {
+        Some(id) => Some(state.resolve_commit(&context.project.id, &id)?),
+        None => None,
+    };
     Ok(PreparedTask {
         lane_id: lane.id.clone(),
         title,
@@ -831,7 +858,7 @@ fn prepare_task(context: &Context, args: &Args<'_>) -> Result<PreparedTask, Core
         priority,
         kind,
         due_date,
-        commit_id: args.filled("commit_id").map(|id| id.trim().to_string()),
+        commit,
         module_id,
         labels,
         top: args.flag("top"),
@@ -839,13 +866,18 @@ fn prepare_task(context: &Context, args: &Args<'_>) -> Result<PreparedTask, Core
 }
 
 fn save_prepared_task(tx: &mut Tx<'_>, context: &Context, prepared: PreparedTask) -> Result<Value, CoreError> {
+    let (commit_id, commit_date) = match prepared.commit {
+        Some(commit) => (Some(commit.id), Some(commit.timestamp)),
+        None => (None, None),
+    };
     let created = tx.create_task(&prepared.lane_id, &prepared.title, prepared.top)?;
     let mut task = TaskItem {
         notes: prepared.notes,
         priority: prepared.priority,
         kind: prepared.kind,
         due_date: prepared.due_date,
-        commit_id: prepared.commit_id,
+        commit_id,
+        commit_date,
         module_id: prepared.module_id,
         ..created.clone()
     };
@@ -869,7 +901,7 @@ fn create_tasks(tx: &mut Tx<'_>, args: &Args<'_>) -> Result<Value, CoreError> {
         if !matches!(item, Value::Object(_)) {
             return Err(invalid(format!("tasks[{index}]: must be an object.")));
         }
-        let prepared = prepare_task(&context, &Args { value: item })
+        let prepared = prepare_task(tx.state, &context, &Args { value: item })
             .map_err(|error| invalid(format!("tasks[{index}]: {error}")))?;
         created.push(save_prepared_task(tx, &context, prepared)?);
     }

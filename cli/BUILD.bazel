@@ -3,6 +3,7 @@ load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_test")
 # The `rattleboard` command.
 rattle_binary(
     name = "rattleboard",
+    cc_deps = [],  # `board` calls Rust.
     proved = False,
     deps = [
         "//core:board",
@@ -13,6 +14,7 @@ rattle_binary(
 rattle_test(
     name = "rattleboard_test",
     size = "small",
+    cc_deps = [],
     crate = ":rattleboard",
     proved = False,
 )

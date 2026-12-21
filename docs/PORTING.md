@@ -9,7 +9,8 @@ Reference: `vendor/openboard/core` (~18k lines of Rust). Target: `core/` (`board
   append-only log file (one JSON line per transaction), under `~/.local/share/Rattleboard/`. When the
   log outgrows its data it is swapped for a file that starts with a snapshot. See `core/src/file.rt`.
 - **No serde/uuid/thiserror.** Write a small JSON reader/writer in `core/`; ids from `/dev/urandom`.
-- **No GUI, no FFI.** `ffi.rs` (uniffi bindings) and the Swift/C#/Linux apps are dropped.
+- **No GUI in Rattle.** `ffi.rs` (uniffi bindings) and the Swift/C#/Linux apps are dropped. Rattle can call C and Rust,
+  which `git/` uses to start `git`; a program that does so needs libc and is linked by Rust's toolchain.
 - **Interop:** `export`/`import` must speak OpenBoard's JSON export: write format 14, read 1-14, so data moves
   both ways with the real app.
 
@@ -22,9 +23,9 @@ Reference: `vendor/openboard/core` (~18k lines of Rust). Target: `core/` (`board
 | `transfer.rs` | `core/src/{transfer,load}.rt` | Export and import **done** |
 | `restore.rs` | `core/src/restore.rt` | **Done.** `entity_change` became the table of deletions in `core/src/state.rt`: without sync, only deletions ever get into it. A store from before that table opens as it is; what was deleted from it earlier has no copy |
 | `search.rs` | `core/src/search.rt` | **Done.** Words in any order over titles, ids, notes, labels, modules |
-| `cli.rs`, `bin/` | `cli/src/{main,command}.rt`, `core/src/tools.rt` | **Done**, with the tools it shares with the MCP server. Differences are listed below. Not ported: `repository`, `import-file`, `changes`, `apply`, `discard-changes`, and the connector commands |
-| `agent.rs` | `cli/src/{mcp.rt,tools.json}`, `core/src/tools.rt` | **Done.** Stdio JSON-RPC MCP server with OpenBoard's tools and schemas, without `set_project_repository` and `commit_id` |
-| `git.rs` | later | Needs `std::process` to call `git`. Until then a task can't be linked to a commit, and `set_project_repository` is missing |
+| `cli.rs`, `bin/` | `cli/src/{main,command}.rt`, `core/src/tools.rt` | **Done**, with the tools it shares with the MCP server. Differences are listed below. Not ported: `import-file`, `changes`, `apply`, `discard-changes`, and the connector commands |
+| `agent.rs` | `cli/src/{mcp.rt,tools.json}`, `core/src/tools.rt` | **Done.** Stdio JSON-RPC MCP server with OpenBoard's tools and schemas |
+| `git.rs` | `core/src/git.rt`, `git/git_runner.rs` | **Done.** The Rust file only runs `git`; the rules are in Rattle. A project's repository is a table of its own, so a build from before it can't open a board once a repository was linked |
 | `apply.rs`, `discard.rs`, `feed.rs` | later | |
 | `connector/`, `external_import.rs` | dropped for now | |
 
@@ -36,6 +37,10 @@ Reference: `vendor/openboard/core` (~18k lines of Rust). Target: `core/` (`board
 - `--store` without a path is refused instead of ignored.
 - `search_tasks` works inside a batch. OpenBoard fails there ("cannot start a transaction").
 - Errors about an import or export file name the file.
+- `commit <ID>` shows a task's commit. OpenBoard only has that in its apps.
+- Commits made in UTC can be linked. OpenBoard refuses them, since Git writes their time with a `Z`; it is kept as
+  `+00:00` here, which OpenBoard can import.
+- Without a linked repository, the error doesn't point to Project Settings.
 
 ## What is proved
 
@@ -69,3 +74,18 @@ A proved crate can't depend on an unproved one, so the rules worth proving go in
    leaves the start of its line and nothing else, and replacing the file is one step. Not proved: that `core/` calls
    these as the rules assume (the order in `Tx`, and `State::snapshot` over all the tables), the step between a
    transaction's JSON and its changes, the file calls and the lock, and that reading ends.
+
+## Left out on purpose: sync and connectors
+
+Not planned for now. The desktop app and the agents share one board file, so nothing here needs them. They are worth
+porting when the board has to live on a second device, work offline on a phone, or link to an outside service.
+
+| OpenBoard | What it does | What it needs here |
+|---|---|---|
+| `changes` (`feed.rs`) | Lists every edit to synced data in order, one line per change, with `--since`, `--follow`, `--skip-device` and `--connector` | A numbered feed with a device id and an edit clock on each change. The clock is in `core/src/clock.rt`, but only deletions are stamped with it so far. The log has transactions, not this feed, and a snapshot drops old ones |
+| `apply` (`apply.rs`) | Takes in another device's lines. The newest clock wins per field; older and refused changes stay in history | `changes` first, and history entries with an outcome |
+| `discard-changes` (`discard.rs`) | Takes back this device's edits that were never sent | `changes` and `apply` |
+| `connector ...`, `connector-state` (`connector/`) | Installs, sets up, schedules and runs add-on programs, with permissions and secrets | Starting programs, and a store for secrets. The contract is `vendor/openboard/CONNECTORS.md` |
+| `import-file` (`external_import.rs`) | Imports Jira CSV, Linear CSV and GitHub issues JSON, without the network | Nothing from the rows above |
+
+Port them in that order. Claims, repository paths and history never go into the feed.
