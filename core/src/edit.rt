@@ -16,7 +16,7 @@ use crate::model::{
     normalize_claim_key, normalized_key, normalized_theme_colors, required_text, suggested_key, validate_cycle_dates,
     validate_date,
 };
-use crate::state::{Counter, HistoryEntry, Meta, Op, Row, State, Table};
+use crate::state::{Counter, Deletion, HistoryEntry, Meta, Op, Row, State, Table};
 
 const DEFAULT_LANES: [(&str, TaskStatus); 4] = [
     ("Backlog", TaskStatus::Backlog),
@@ -199,11 +199,18 @@ impl<'a> Tx<'a> {
 
     /// Deletes the project and everything in it.
     pub fn delete_project(&mut self, id: &str) -> Result<(), CoreError> {
-        self.state.project(id)?;
+        let project = self.state.project(id)?;
+        self.keep_deleted(Row::Project(project.clone()), id, &project.name);
+        self.erase_project(id);
+        Ok(())
+    }
+
+    /// `delete_project` without a trace.
+    pub fn erase_project(&mut self, id: &str) {
         let tasks: Vec<String> =
             self.state.tasks.values().filter(|row| row.project_id.as_str() == id).map(|row| row.id.clone()).collect();
         for task in &tasks {
-            self.delete_task(task)?;
+            self.erase_task(task);
         }
         for pin in self.state.pins_of(id) {
             self.delete(Table::Pin, &pin.id);
@@ -222,7 +229,6 @@ impl<'a> Tx<'a> {
         }
         self.delete(Table::Counter, id);
         self.delete(Table::Project, id);
-        Ok(())
     }
 
     fn key_is_taken(&self, key: &str, project_id: &str) -> bool {
@@ -366,6 +372,7 @@ impl<'a> Tx<'a> {
             self.end_claim_if_finished(&moved)?;
         }
         self.set_task_order(&order)?;
+        self.keep_deleted(Row::Lane(lane.clone()), &lane.project_id, &lane.name);
         self.delete(Table::Lane, &lane.id);
         Ok(())
     }
@@ -396,7 +403,8 @@ impl<'a> Tx<'a> {
 
     /// Deletes the label; its tasks stay and lose it.
     pub fn delete_label(&mut self, id: &str) -> Result<(), CoreError> {
-        self.state.label(id)?;
+        let label = self.state.label(id)?;
+        self.keep_deleted(Row::Label(label.clone()), &label.project_id, &label.name);
         let tasks: Vec<TaskItem> =
             self.state.tasks.values().filter(|row| row.label_ids.iter().any(|label| label.as_str() == id)).cloned().collect();
         for mut task in tasks {
@@ -435,13 +443,14 @@ impl<'a> Tx<'a> {
 
     /// Deletes the cycle; its tasks stay and leave the cycle.
     pub fn delete_cycle(&mut self, id: &str) -> Result<(), CoreError> {
-        self.state.cycle(id)?;
+        let cycle = self.state.cycle(id)?;
+        self.keep_deleted(Row::Cycle(cycle.clone()), &cycle.project_id, &cycle.name);
         let tasks: Vec<TaskItem> =
             self.state.tasks.values().filter(|row| row.cycle_id.as_deref() == Some(id)).cloned().collect();
         for task in tasks {
             self.put(Row::Task(TaskItem { cycle_id: None, ..task }));
         }
-        self.unpin_item(PinKind::Cycle, id);
+        self.erase_pin(PinKind::Cycle, id);
         self.delete(Table::Cycle, id);
         Ok(())
     }
@@ -478,13 +487,14 @@ impl<'a> Tx<'a> {
 
     /// Deletes the module; its tasks stay and leave the module.
     pub fn delete_module(&mut self, id: &str) -> Result<(), CoreError> {
-        self.state.module(id)?;
+        let module = self.state.module(id)?;
+        self.keep_deleted(Row::Module(module.clone()), &module.project_id, &module.name);
         let tasks: Vec<TaskItem> =
             self.state.tasks.values().filter(|row| row.module_id.as_deref() == Some(id)).cloned().collect();
         for task in tasks {
             self.put(Row::Task(TaskItem { module_id: None, ..task }));
         }
-        self.unpin_item(PinKind::Module, id);
+        self.erase_pin(PinKind::Module, id);
         self.delete(Table::Module, id);
         Ok(())
     }
@@ -758,8 +768,14 @@ impl<'a> Tx<'a> {
 
     /// Deletes a task with its history, links, and pin.
     pub fn delete_task(&mut self, id: &str) -> Result<(), CoreError> {
-        self.state.task(id)?;
-        self.unpin_item(PinKind::Task, id);
+        let task = self.state.task(id)?;
+        self.keep_deleted(Row::Task(task.clone()), &task.project_id, &task.title);
+        self.erase_task(id);
+        Ok(())
+    }
+
+    fn erase_task(&mut self, id: &str) {
+        self.erase_pin(PinKind::Task, id);
         for link in self.state.links_of(id) {
             self.delete(Table::Link, &link.id);
         }
@@ -775,7 +791,6 @@ impl<'a> Tx<'a> {
         }
         self.clear_history(id);
         self.delete(Table::Task, id);
-        Ok(())
     }
 
     // Claims
@@ -944,6 +959,14 @@ impl<'a> Tx<'a> {
 
     pub fn unpin_item(&mut self, kind: PinKind, item_id: &str) {
         if let Some(pin) = self.state.pin_for_item(kind, item_id) {
+            self.keep_deleted(Row::Pin(pin.clone()), &pin.project_id, "");
+            self.delete(Table::Pin, &pin.id);
+        }
+    }
+
+    /// For a pin that goes with its item.
+    fn erase_pin(&mut self, kind: PinKind, item_id: &str) {
+        if let Some(pin) = self.state.pin_for_item(kind, item_id) {
             self.delete(Table::Pin, &pin.id);
         }
     }
@@ -1008,23 +1031,6 @@ impl<'a> Tx<'a> {
             let target = self.state.task(target_id)?;
             (Some(target_id.to_string()), None, format!("{} {}", kind.as_str(), self.link_name(&target)))
         };
-        let exists = self.state.links.values().any(|link| {
-            link.kind == kind
-                && ((link.source_item.as_str() == source_item
-                    && link.target_item == target_item
-                    && link.target_ref == target_ref)
-                    || (kind == LinkKind::Relates
-                        && target_item == Some(link.source_item.clone())
-                        && link.target_item.as_deref() == Some(source_item)))
-        });
-        if exists {
-            return Err(CoreError::invalid("That link already exists.".to_string()));
-        }
-        if let (LinkKind::Blocks, Some(target)) = (kind, &target_item) {
-            if self.creates_blocks_cycle(source_item, target) {
-                return Err(CoreError::invalid("That link would create a blocking cycle.".to_string()));
-            }
-        }
         let link = ItemLink {
             id: new_id()?,
             source_item: source_item.to_string(),
@@ -1033,9 +1039,33 @@ impl<'a> Tx<'a> {
             target_ref,
             created_at: self.now,
         };
+        self.check_link_is_new(&link)?;
         self.put(Row::Link(link.clone()));
         self.record(source_item, "links", "", &label);
         Ok(link)
+    }
+
+    /// Refuses a link that is there already, or one that would make tasks block each other in a circle.
+    pub fn check_link_is_new(&self, link: &ItemLink) -> Result<(), CoreError> {
+        let source = link.source_item.as_str();
+        let exists = self.state.links.values().any(|other| {
+            other.kind == link.kind
+                && ((other.source_item.as_str() == source
+                    && other.target_item == link.target_item
+                    && other.target_ref == link.target_ref)
+                    || (link.kind == LinkKind::Relates
+                        && link.target_item == Some(other.source_item.clone())
+                        && other.target_item.as_deref() == Some(source)))
+        });
+        if exists {
+            return Err(CoreError::invalid("That link already exists.".to_string()));
+        }
+        if let (LinkKind::Blocks, Some(target)) = (link.kind, &link.target_item) {
+            if self.creates_blocks_cycle(source, target) {
+                return Err(CoreError::invalid("That link would create a blocking cycle.".to_string()));
+            }
+        }
+        Ok(())
     }
 
     /// Removes a link and notes it in the source task's history.
@@ -1049,6 +1079,8 @@ impl<'a> Tx<'a> {
             (None, Some(reference)) => reference.clone(),
             (None, None) => String::new(),
         };
+        let project_id = self.state.task(&link.source_item)?.project_id;
+        self.keep_deleted(Row::Link(link.clone()), &project_id, link.kind.as_str());
         self.delete(Table::Link, id);
         self.record(&link.source_item, "links", &format!("{} {target}", link.kind.as_str()), "");
         Ok(())
@@ -1105,6 +1137,25 @@ impl<'a> Tx<'a> {
         self.put(Row::History(HistoryEntry { change: TaskChange { seq, ..change }, device, clock, old_raw, new_raw }));
     }
 
+    /// Notes a row that is about to be deleted, with all that is needed to bring it back.
+    pub fn keep_deleted(&mut self, row: Row, project_id: &str, name: &str) {
+        let (table, item_id) = row.key();
+        let clock = self.next_clock();
+        let entry = Deletion {
+            seq: self.state.deletions.keys().next_back().copied().unwrap_or(0) + 1,
+            item: table.name().to_string(),
+            item_id,
+            project_id: project_id.to_string(),
+            at: self.now,
+            name: name.to_string(),
+            actor: self.actor.clone(),
+            device: self.state.meta.device.clone(),
+            clock,
+            row: row.write(),
+        };
+        self.put(Row::Deletion(entry));
+    }
+
     pub fn clear_history(&mut self, task_id: &str) {
         for change in self.state.history_of(task_id) {
             self.delete(Table::History, &change.seq.to_string());
@@ -1124,7 +1175,7 @@ impl<'a> Tx<'a> {
         }
     }
 
-    fn record(&mut self, task_id: &str, field: &str, old: &str, new: &str) {
+    pub fn record(&mut self, task_id: &str, field: &str, old: &str, new: &str) {
         self.add_history(self.change(task_id, field, old, new), true, String::new(), String::new());
     }
 

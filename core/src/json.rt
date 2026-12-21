@@ -409,6 +409,17 @@ impl Json for String {
     }
 }
 
+/// Any JSON, kept as it is.
+impl Json for Value {
+    fn read(value: &Value) -> Result<Value, String> {
+        Ok(value.clone())
+    }
+
+    fn write(&self) -> Value {
+        self.clone()
+    }
+}
+
 impl Json for bool {
     fn read(value: &Value) -> Result<bool, String> {
         match value {

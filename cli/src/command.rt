@@ -16,8 +16,8 @@ pub enum Command {
 }
 
 /// OpenBoard commands that aren't ported.
-const MISSING: [&str; 12] = [
-    "repository", "import-file", "restore-change", "connect", "connections", "connect-state", "disconnect",
+const MISSING: [&str; 11] = [
+    "repository", "import-file", "connect", "connections", "connect-state", "disconnect",
     "changes", "apply", "discard-changes", "connector-state", "connector",
 ];
 
@@ -177,9 +177,14 @@ pub fn parse_command(args: &[String]) -> Result<Command, CoreError> {
             "get_task"
         }
         "history" => {
-            words.exactly(1, "<ID> [--actor NAME]")?;
+            words.exactly(1, "<ID OR PROJECT> [--actor NAME]")?;
             words.name(&["id"]);
             "get_history"
+        }
+        "restore-change" => {
+            words.exactly(1, "<CHANGE>")?;
+            words.name(&["change"]);
+            "restore_change"
         }
         "search" => {
             words.need(1, "<WORDS> [--limit N]")?;

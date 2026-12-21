@@ -19,10 +19,11 @@ Reference: `vendor/openboard/core` (~18k lines of Rust). Target: `core/` (`board
 |---|---|---|
 | `model.rs`, `error.rs`, `clock.rs` | `core/src/{json,model,error,clock}.rt` | **Done.** Projects, work items (`WEB-12`), types, priorities, labels, modules |
 | `db.rs`, `store.rs` | `core/src/{state,file,edit,store}.rt` | **Done.** Tables in memory, the log file and its lock, the edits, and the store over them. Not ported: moves between swimlanes, the settings sheet, saving from a stale editor (`update_task_from`) (all GUI), connectors' state |
-| `transfer.rs`, `restore.rs` | `core/src/transfer.rt` | Export and import **done** (loading a file is `core/src/load.rt`). Left: restore a change, which also needs a history of deleted items (`entity_change`) |
+| `transfer.rs` | `core/src/{transfer,load}.rt` | Export and import **done** |
+| `restore.rs` | `core/src/restore.rt` | **Done.** `entity_change` became the table of deletions in `core/src/state.rt`: without sync, only deletions ever get into it. A store from before that table opens as it is; what was deleted from it earlier has no copy |
 | `search.rs` | `core/src/search.rt` | **Done.** Words in any order over titles, ids, notes, labels, modules |
-| `cli.rs`, `bin/` | `cli/src/{main,command}.rt`, `core/src/tools.rt` | **Done**, with the tools it shares with the MCP server. Differences are listed below. Not ported: `repository`, `import-file`, `restore-change`, `history` of a project, `changes`, `apply`, `discard-changes`, and the connector commands |
-| `agent.rs` | `cli/src/{mcp.rt,tools.json}`, `core/src/tools.rt` | **Done.** Stdio JSON-RPC MCP server with OpenBoard's tools and schemas, without `set_project_repository`, `restore_change`, `commit_id` and the history of a project |
+| `cli.rs`, `bin/` | `cli/src/{main,command}.rt`, `core/src/tools.rt` | **Done**, with the tools it shares with the MCP server. Differences are listed below. Not ported: `repository`, `import-file`, `changes`, `apply`, `discard-changes`, and the connector commands |
+| `agent.rs` | `cli/src/{mcp.rt,tools.json}`, `core/src/tools.rt` | **Done.** Stdio JSON-RPC MCP server with OpenBoard's tools and schemas, without `set_project_repository` and `commit_id` |
 | `git.rs` | later | Needs `std::process` to call `git`. Until then a task can't be linked to a commit, and `set_project_repository` is missing |
 | `apply.rs`, `discard.rs`, `feed.rs` | later | |
 | `connector/`, `external_import.rs` | dropped for now | |

@@ -43,7 +43,11 @@ rattleboard release WEB-12 [--agent claude --claim KEY]
                                                       hand it back unfinished, for another agent
 rattleboard archive WEB-12                            hide it from the board; kept, with its history
 rattleboard restore WEB-12                            bring an archived task back to its lane
-rattleboard history WEB-12 [--actor codex]            the task's history
+rattleboard history WEB-12 [--actor codex]            the task's history; each entry has a `change` id
+rattleboard history WEB [--actor codex]               what was deleted from the project
+rattleboard restore-change t12                        set back the value that history entry set, as a new
+                                                      edit; e12 brings back a deleted link, pin, label,
+                                                      lane, cycle or module (not a task or a project)
 rattleboard link WEB-12 blocks WEB-15                 link tasks (`blocks`, `relates`) or add `evidence` (<url-or-path>)
 rattleboard unlink WEB-12 <link-id>                   remove a link by its id from `show`
 rattleboard delete WEB-12 --yes                       delete for good (no undo); prefer archive
@@ -76,7 +80,8 @@ Each change records an actor in the history: set `RATTLEBOARD_ACTOR` (defaults t
 
 ## MCP
 
-Add it to Claude Code with `claude mcp add rattleboard -- rattleboard mcp`. Tools: `list_projects`, `list_tasks`, `next_task`, `get_task`, `search_tasks`, `create_task`, `create_tasks`, `create_label`, `create_module`, `update_task`, `claim_task`, `release_task`, `archive_task`, `restore_task`, `link_task`, `unlink_task`, `get_history`.
+Add it to Claude Code with `claude mcp add rattleboard -- rattleboard mcp`. Tools: `list_projects`, `list_tasks`, `next_task`, `get_task`, `search_tasks`, `create_task`, `create_tasks`, `create_label`, `create_module`, `update_task`, `claim_task`, `release_task`, `archive_task`, `restore_task`, `link_task`, `unlink_task`, `get_history`,
+`restore_change`.
 They take the same fields as the command, in snake_case (`append_notes`, `add_labels`, `include_done`,
 `agent_session`). There is no delete tool: archive instead. Export, import, and creating or editing projects
 and lanes are on the command only. The history records the client's name as the actor.

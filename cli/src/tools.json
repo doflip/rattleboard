@@ -529,7 +529,7 @@
     "name": "unlink_task"
   },
   {
-    "description": "History of a work item (WEB-12), newest first. `actor` keeps one actor's entries.",
+    "description": "History of a work item (WEB-12), or what was deleted from a project (WEB), newest first. Each entry has a `change` id for restore_change. `actor` keeps one actor's entries.",
     "inputSchema": {
       "properties": {
         "actor": {
@@ -545,5 +545,20 @@
       "type": "object"
     },
     "name": "get_history"
+  },
+  {
+    "description": "Set back the value a History entry set (its `change` id, like t12), as a new edit. To undo a change, restore the entry before it. A deletion's id (e12) brings back a deleted link, pin, label, lane, cycle, or module; tasks and projects deleted for good can't come back.",
+    "inputSchema": {
+      "properties": {
+        "change": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "change"
+      ],
+      "type": "object"
+    },
+    "name": "restore_change"
   }
 ]
