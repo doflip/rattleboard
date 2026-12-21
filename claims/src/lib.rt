@@ -1,0 +1,104 @@
+#![targets("x86_64-linux")]
+//! Who may take, change or hand back a claim on a task.
+//!
+//! A claim belongs to one agent session: it has the agent's name and a key that only that session was
+//! given. An empty text stands for a name or a key that isn't there. A claim with no key, from an
+//! older export file, belongs to anyone with its agent's name.
+//!
+//! `specs/Lib.antt` says what each function answers, and `proofs/Holding.antt` proves what that means
+//! for a task over any number of requests.
+
+#[derive(Copy, Clone)]
+pub enum Session {
+    /// No one has claimed the task, or it is finished.
+    None,
+    Working,
+    Blocked,
+    /// Handed back.
+    Idle,
+}
+
+/// The answer to an agent that asks for a task.
+#[derive(Copy, Clone)]
+pub enum Claiming {
+    /// Another agent or session holds it.
+    Refused,
+    /// This session holds it already, and keeps its key.
+    Resumed,
+    /// It is this session's from now on, under a new key.
+    Taken,
+}
+
+/// The answer to a request to change or end a claim.
+#[derive(Copy, Clone)]
+pub enum Changing {
+    Allowed,
+    OtherAgent,
+    OtherSession,
+}
+
+/// Whether an agent holds the task now.
+#[total]
+pub fn holds(session: Session) -> bool
+    ensures { result ≡ specs.holds session }
+{
+    match session {
+        Session::Working => true,
+        Session::Blocked => true,
+        Session::None => false,
+        Session::Idle => false,
+    }
+}
+
+/// `==`, tied to the specification's own comparison.
+#[total]
+fn same(a: &str, b: &str) -> bool
+    ensures { result ≡ specs.same a.now b.now }
+{
+    a == b
+}
+
+/// Whether someone who shows the key `given` has the claim with this key.
+#[total]
+fn opens(key: &str, given: &str) -> bool
+    ensures { result ≡ specs.opens key.now given.now }
+{
+    if same(key, "") { true } else { same(key, given) }
+}
+
+/// What happens when `agent` asks for a task that `holder` has in `session` with `key`. `given` is the
+/// key the agent shows, and `force` takes the task over from anyone.
+#[total]
+pub fn claim(session: Session, holder: &str, key: &str, agent: &str, given: &str, force: bool) -> Claiming
+    ensures { result ≡ specs.claim session holder.now key.now agent.now given.now force }
+{
+    if holds(session) {
+        if same(holder, agent) {
+            if opens(key, given) {
+                return Claiming::Resumed;
+            }
+        }
+        if force { Claiming::Taken } else { Claiming::Refused }
+    } else {
+        Claiming::Taken
+    }
+}
+
+/// Whether a claim may be changed or ended by someone who gives this name and key. Only what is given
+/// is checked: a person at the command line may give neither.
+#[total]
+pub fn change(holder: &str, key: &str, agent: &str, given: &str) -> Changing
+    ensures { result ≡ specs.change holder.now key.now agent.now given.now }
+{
+    if !same(agent, "") {
+        if !same(holder, agent) {
+            return Changing::OtherAgent;
+        }
+    }
+    if !same(given, "") {
+        if !opens(key, given) {
+            return Changing::OtherSession;
+        }
+    }
+    Changing::Allowed
+}

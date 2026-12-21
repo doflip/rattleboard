@@ -4,7 +4,10 @@ load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
 rattle_library(
     name = "board",
     proved = False,
-    deps = ["@rattle//library/std"],
+    deps = [
+        "//claims",
+        "@rattle//library/std",
+    ],
 )
 
 rattle_test(

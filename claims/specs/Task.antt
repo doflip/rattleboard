@@ -1,0 +1,64 @@
+-- What requests do to a task's claim. This is a model of `core/src/edit.rt`, which asks `claim` or
+-- `change` first and writes only what they allow. That `edit.rt` does so is tested, not proved.
+from RattleGenerated.Prelude use Bool, List, [], cond, false, true, ℕ, ⊤, ◌∷◌, ◌≡◌, ◌≢◌
+from Rattle.claims.specs.Rules use change, claim, holds, same
+from Rattle.claims.types use
+    Allowed, Changing, Claiming, Idle, None, OtherAgent, OtherSession, Refused, Resumed, Session, Taken, Working
+
+pub record Task : Type 0 where
+  pub session : Session
+  pub agent : List ℕ
+  pub key : List ℕ
+
+pub data Request : Type 0 where
+  -- An agent asks for the task. `fresh` is the new key it gets if it shows none.
+  claims : (agent given fresh : List ℕ) (force : Bool) → Request
+  -- Someone marks the task as working or blocked.
+  changes : (agent given : List ℕ) (session : Session) → Request
+  -- Someone hands the task back.
+  releases : (agent given : List ℕ) → Request
+  -- The task is done or archived, which anyone may do.
+  finishes : Request
+
+-- The first key, or the second if there is no first.
+abbrev pub or_else : List ℕ → List ℕ → List ℕ
+or_else first second = cond (same first []) second first
+
+abbrev pub claimed : Task → List ℕ → List ℕ → Claiming → Task
+claimed task _ _ Refused = task
+claimed task agent new Resumed = record { session = Working; agent = agent; key = or_else task.key new }
+claimed _ agent new Taken = record { session = Working; agent = agent; key = new }
+
+abbrev pub changed : Task → Task → Changing → Task
+changed _ new Allowed = new
+changed task _ OtherAgent = task
+changed task _ OtherSession = task
+
+abbrev pub step : Task → Request → Task
+step task (claims agent given fresh force) =
+  claimed task agent (or_else given fresh) (claim task.session task.agent task.key agent given force)
+step task (changes agent given session) =
+  cond (holds task.session)
+    (changed task (record task { session = session }) (change task.agent task.key agent given))
+    task
+step task (releases agent given) =
+  cond (holds task.session)
+    (changed task (record task { session = Idle; key = [] }) (change task.agent task.key agent given))
+    task
+step task finishes = record task { session = None; key = [] }
+
+abbrev pub run : Task → List Request → Task
+run task [] = task
+run task (request ∷ rest) = run (step task request) rest
+
+-- A request from a session that doesn't have this key and doesn't force its way. A person at the
+-- command line may change or release a claim without showing any key, which isn't such a request.
+abbrev pub Stranger : List ℕ → Request → Type 0
+Stranger key (claims _ given _ force) = (given ≢ key) × (force ≡ false)
+Stranger key (changes _ given _) = (given ≢ key) × (given ≢ [])
+Stranger key (releases _ given) = (given ≢ key) × (given ≢ [])
+Stranger _ finishes = ⊥
+
+abbrev pub Strangers : List ℕ → List Request → Type 0
+Strangers _ [] = ⊤
+Strangers key (request ∷ rest) = Stranger key request × Strangers key rest
