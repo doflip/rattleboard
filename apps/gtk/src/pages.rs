@@ -151,6 +151,11 @@ fn is_overdue(task: &TaskItem, today: &str) -> bool {
 /// project, so Home (every project) shows only priority and date.
 fn chips(s: &State, task: &TaskItem) -> Vec<(gtk::Box, i32)> {
     let mut chips = Vec::new();
+    if s.blocked.contains(&task.id) {
+        let (chip, width) = ui::chip(Some(ui::glyph(Glyph::Icon("alert"), 12)), "Blocked", "overdue");
+        chip.set_tooltip_text(Some("Blocked by an unfinished work item"));
+        chips.push((chip, width));
+    }
     if s.show[1] && task.priority != Priority::NoPriority {
         let (chip, width) = ui::chip(Some(ui::glyph(Glyph::Prio(task.priority), 14)), "", "");
         chip.set_tooltip_text(Some(ui::prio_title(task.priority)));
