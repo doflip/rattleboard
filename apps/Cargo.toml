@@ -1,5 +1,7 @@
 [workspace]
-members = ["client", "desktop"]
+members = ["client", "desktop", "gtk", "openboard-core"]
+# Needs `vendor/`, so it is built on its own.
+exclude = ["compare"]
 resolver = "3"
 
 [workspace.package]

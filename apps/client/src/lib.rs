@@ -4,5 +4,6 @@
 mod board;
 mod server;
 
+pub use async_channel::Receiver;
 pub use board::{Board, Label, Lane, Module, Project, Task};
-pub use server::{Answer, Client, Event};
+pub use server::{Answer, Client, Event, program};

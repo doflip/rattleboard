@@ -135,7 +135,7 @@ impl Desk {
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(event) = events.recv().await {
                 let handled = this.update_in(cx, |this, window, cx| match event {
-                    Event::Changed => this.load(window, cx),
+                    Event::Changed { .. } => this.load(window, cx),
                     Event::Failed(reason) => {
                         this.problem = Some(reason);
                         cx.notify();

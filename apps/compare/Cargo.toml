@@ -1,0 +1,13 @@
+[package]
+name = "compare"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ours = { package = "openboard-core", path = "../openboard-core" }
+original = { package = "openboard-core", path = "../../vendor/openboard/core" }
+serde = "1"
+serde_json = "1"
+
+[workspace]

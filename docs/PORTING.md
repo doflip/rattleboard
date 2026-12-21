@@ -42,9 +42,19 @@ Reference: `vendor/openboard/core` (~18k lines of Rust). Target: `core/` (`board
   `+00:00` here, which OpenBoard can import.
 - Without a linked repository, the error doesn't point to Project Settings.
 
+## The app
+
+`apps/gtk` is OpenBoard's app for Linux, copied from `vendor/openboard/linux` at `b682b3f`. It draws and does the same;
+only its core differs. `apps/openboard-core` has the functions of OpenBoard's core that the app calls, and passes each on
+to `rattleboard serve`. Differences from the original:
+
+- Names, the app id, and the folders for settings, cache and data, so both apps can be installed side by side.
+- An agent's change no longer erases a title you are typing, in the panel or in a lane's "New task" field.
+- Saving a field of a task keeps what an agent changed in its other fields meanwhile.
+
 ## The GPUI experiment
 
-`apps/desktop` is a first app with a design of its own. It is paused: OpenBoard's GTK app is to run on this core
+`apps/desktop` is a first app with a design of its own. It is paused: OpenBoard's GTK app now runs on this core
 instead. It has the projects, the board with drag and drop, the open task, search, and
 new projects and tasks, and shows what agents change as it happens. Text that someone types is saved when they pause
 or leave. If the board got another text meanwhile, the app asks which one to keep. An agent's change in the quarter of
@@ -57,8 +67,11 @@ It lacks Git, claims, history and undo, the archive's list, editing labels, modu
 `rattleboard serve` (`cli/src/serve.rt`, `core/src/app.rt`) isn't in OpenBoard, whose apps link its core. It takes one
 JSON call per line and answers with the call's `id`. It has every tool, and what only an app needs: `get_board` (all
 rows with their ids), `recent_commits`, `move_task`, `move_project`, `archive_project`, and deleting projects, lanes,
-labels and modules. After any change, also the app's own, it sends `{"event":"changed"}`; it looks for one every 250 ms.
-Cycles, pins and project themes can be read, but have no edits yet.
+labels and modules. After any change, also the app's own, it sends `{"event":"changed","others":true}`, where `others`
+says whether someone else made one; it looks for them every 250 ms. History leaves out who made an edit in the app.
+
+Calls named `store.*` (`core/src/rows.rt`) are OpenBoard's `ProjectStore` functions, with the same arguments and rows.
+`apps/compare` checks them against the original.
 
 ## What is proved
 
