@@ -50,6 +50,27 @@ json_record!(HistoryEntry {
     new_raw = String::new(),
 });
 
+/// A deleted item, with the row as it was, so it can be brought back. The history of the item's
+/// project; a task's own history goes with the task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deletion {
+    /// Counted on its own, apart from `HistoryEntry`.
+    pub seq: i64,
+    /// The name of the item's table.
+    pub item: String,
+    pub item_id: String,
+    pub project_id: String,
+    pub at: i64,
+    /// What people knew it by.
+    pub name: String,
+    pub actor: String,
+    pub device: String,
+    pub clock: String,
+    pub row: Value,
+}
+
+json_record!(Deletion { seq, item, item_id, project_id, at, name, actor, device, clock, row });
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Table {
     Meta,
@@ -64,6 +85,7 @@ pub enum Table {
     Link,
     Outside,
     History,
+    Deletion,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +102,7 @@ pub enum Row {
     Link(ItemLink),
     Outside(OutsideLink),
     History(HistoryEntry),
+    Deletion(Deletion),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,7 +113,7 @@ pub enum Op {
 }
 
 impl Table {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Table::Meta => "meta",
             Table::Project => "project",
@@ -104,10 +127,11 @@ impl Table {
             Table::Link => "link",
             Table::Outside => "outside",
             Table::History => "history",
+            Table::Deletion => "deletion",
         }
     }
 
-    fn parse(name: &str) -> Option<Table> {
+    pub fn parse(name: &str) -> Option<Table> {
         Some(match name {
             "meta" => Table::Meta,
             "project" => Table::Project,
@@ -121,6 +145,7 @@ impl Table {
             "link" => Table::Link,
             "outside" => Table::Outside,
             "history" => Table::History,
+            "deletion" => Table::Deletion,
             _ => return None,
         })
     }
@@ -128,7 +153,7 @@ impl Table {
 
 impl Row {
     /// The table and id this row is kept under.
-    fn key(&self) -> (Table, String) {
+    pub fn key(&self) -> (Table, String) {
         match self {
             Row::Meta(_) => (Table::Meta, String::new()),
             Row::Project(row) => (Table::Project, row.id.clone()),
@@ -142,10 +167,11 @@ impl Row {
             Row::Link(row) => (Table::Link, row.id.clone()),
             Row::Outside(row) => (Table::Outside, row.id.clone()),
             Row::History(row) => (Table::History, row.change.seq.to_string()),
+            Row::Deletion(row) => (Table::Deletion, row.seq.to_string()),
         }
     }
 
-    fn write(&self) -> Value {
+    pub fn write(&self) -> Value {
         match self {
             Row::Meta(row) => row.write(),
             Row::Project(row) => row.write(),
@@ -168,10 +194,11 @@ impl Row {
             Row::Link(row) => row.write(),
             Row::Outside(row) => row.write(),
             Row::History(row) => row.write(),
+            Row::Deletion(row) => row.write(),
         }
     }
 
-    fn read(table: Table, value: &Value) -> Result<Row, String> {
+    pub fn read(table: Table, value: &Value) -> Result<Row, String> {
         Ok(match table {
             Table::Meta => Row::Meta(Meta::read(value)?),
             Table::Project => Row::Project(Project::read(value)?),
@@ -185,6 +212,7 @@ impl Row {
             Table::Link => Row::Link(ItemLink::read(value)?),
             Table::Outside => Row::Outside(OutsideLink::read(value)?),
             Table::History => Row::History(HistoryEntry::read(value)?),
+            Table::Deletion => Row::Deletion(Deletion::read(value)?),
         })
     }
 }
@@ -240,6 +268,7 @@ pub struct State {
     pub links: BTreeMap<String, ItemLink>,
     pub outside_links: BTreeMap<String, OutsideLink>,
     pub history: BTreeMap<i64, HistoryEntry>,
+    pub deletions: BTreeMap<i64, Deletion>,
 }
 
 /// Replaces or adds a row, and gives the change that undoes it.
@@ -268,6 +297,7 @@ impl State {
             links: BTreeMap::new(),
             outside_links: BTreeMap::new(),
             history: BTreeMap::new(),
+            deletions: BTreeMap::new(),
         }
     }
 
@@ -296,6 +326,13 @@ impl State {
                         None => Some(Op::Delete(Table::History, seq.to_string())),
                     }
                 }
+                Row::Deletion(row) => {
+                    let seq = row.seq;
+                    match self.deletions.insert(seq, row) {
+                        Some(old) => Some(Op::Put(Row::Deletion(old))),
+                        None => Some(Op::Delete(Table::Deletion, seq.to_string())),
+                    }
+                }
             },
             Op::Delete(table, id) => {
                 let id = id.as_str();
@@ -313,6 +350,10 @@ impl State {
                     Table::Outside => self.outside_links.remove(id).map(Row::Outside),
                     Table::History => match id.parse::<i64>() {
                         Ok(seq) => self.history.remove(&seq).map(Row::History),
+                        Err(_) => None,
+                    },
+                    Table::Deletion => match id.parse::<i64>() {
+                        Ok(seq) => self.deletions.remove(&seq).map(Row::Deletion),
                         Err(_) => None,
                     },
                 };
@@ -335,6 +376,7 @@ impl State {
         ops.extend(self.links.values().map(|row| Op::Put(Row::Link(row.clone()))));
         ops.extend(self.outside_links.values().map(|row| Op::Put(Row::Outside(row.clone()))));
         ops.extend(self.history.values().map(|row| Op::Put(Row::History(row.clone()))));
+        ops.extend(self.deletions.values().map(|row| Op::Put(Row::Deletion(row.clone()))));
         ops
     }
 

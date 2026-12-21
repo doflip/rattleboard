@@ -28,8 +28,9 @@ pub struct ImportSummary {
 impl<'a> Tx<'a> {
     pub fn import(&mut self, file: &ExportFile, mode: ImportMode) -> Result<ImportSummary, CoreError> {
         if mode == ImportMode::Replace {
+            self.delete_what_is_not_in(file)?;
             for project in self.state.projects_in_order(true) {
-                self.delete_project(&project.id)?;
+                self.erase_project(&project.id);
             }
         }
         for (index, project) in file.projects.iter().enumerate() {
@@ -110,7 +111,7 @@ impl<'a> Tx<'a> {
         for pin in &file.pins {
             if self.project_of_item(pin.kind, &pin.item_id) == Ok(pin.project_id.clone()) {
                 match self.state.pin_for_item(pin.kind, &pin.item_id) {
-                    Some(existing) if existing.id != pin.id => self.delete(Table::Pin, &existing.id),
+                    Some(existing) if existing.id != pin.id => self.unpin_item(pin.kind, &pin.item_id),
                     _ => {}
                 }
                 self.put(Row::Pin(pin.clone()));
@@ -144,6 +145,71 @@ impl<'a> Tx<'a> {
             }
         }
         Ok(ImportSummary { projects: file.projects.len(), tasks: file.tasks.len() })
+    }
+
+    /// Deletes what a file that replaces everything doesn't bring back, so the history keeps a copy.
+    fn delete_what_is_not_in(&mut self, file: &ExportFile) -> Result<(), CoreError> {
+        let mut kept: BTreeSet<String> = BTreeSet::new();
+        kept.extend(file.projects.iter().map(|row| row.id.clone()));
+        kept.extend(file.lanes.iter().map(|row| row.id.clone()));
+        kept.extend(file.labels.iter().map(|row| row.id.clone()));
+        kept.extend(file.cycles.iter().map(|row| row.id.clone()));
+        kept.extend(file.modules.iter().map(|row| row.id.clone()));
+        kept.extend(file.tasks.iter().map(|row| row.id.clone()));
+        kept.extend(file.pins.iter().map(|row| row.id.clone()));
+        kept.extend(file.links.iter().map(|row| row.id.clone()));
+        kept.extend(file.outside_links.iter().map(|row| row.id.clone()));
+        // What goes with a project or a task is covered by its copy, so the order counts.
+        for row in self.state.projects_in_order(true) {
+            if !kept.contains(row.id.as_str()) {
+                self.delete_project(&row.id)?;
+            }
+        }
+        for row in self.state.outside_links.clone().into_values() {
+            if !kept.contains(row.id.as_str()) {
+                let project_id = self.state.task(&row.task_id)?.project_id;
+                self.keep_deleted(Row::Outside(row.clone()), &project_id, &format!("{} {}", row.connector, row.outside_id));
+                self.delete(Table::Outside, &row.id);
+            }
+        }
+        for row in self.state.links.clone().into_values() {
+            if !kept.contains(row.id.as_str()) {
+                let project_id = self.state.task(&row.source_item)?.project_id;
+                self.keep_deleted(Row::Link(row.clone()), &project_id, row.kind.as_str());
+                self.delete(Table::Link, &row.id);
+            }
+        }
+        for row in self.state.pins.clone().into_values() {
+            if !kept.contains(row.id.as_str()) {
+                self.unpin_item(row.kind, &row.item_id);
+            }
+        }
+        for id in self.state.tasks.clone().into_keys() {
+            if !kept.contains(id.as_str()) {
+                self.delete_task(&id)?;
+            }
+        }
+        for id in self.state.labels.clone().into_keys() {
+            if !kept.contains(id.as_str()) {
+                self.delete_label(&id)?;
+            }
+        }
+        for id in self.state.cycles.clone().into_keys() {
+            if !kept.contains(id.as_str()) {
+                self.delete_cycle(&id)?;
+            }
+        }
+        for id in self.state.modules.clone().into_keys() {
+            if !kept.contains(id.as_str()) {
+                self.delete_module(&id)?;
+            }
+        }
+        for row in self.state.lanes.clone().into_values() {
+            if !kept.contains(row.id.as_str()) {
+                self.keep_deleted(Row::Lane(row.clone()), &row.project_id, &row.name);
+            }
+        }
+        Ok(())
     }
 
     fn check_project(&self, what: &str, name: &str, project_id: &str) -> Result<(), CoreError> {

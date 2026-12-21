@@ -163,7 +163,12 @@ fn edit(tx: &mut Tx<'_>, tool: &str, args: &Value) -> Result<Value, CoreError> {
         "create_lane" => create_lane(tx, &args)?,
         "update_lane" => update_lane(tx, &args)?,
         "import_data" => import_data(tx, &args)?,
-        "set_project_repository" | "import_file" | "restore_change" | "connect_task" | "connector_state"
+        "restore_change" => {
+            let change = args.required("change")?;
+            tx.restore_change(&change)?;
+            object(vec![("restored", Value::Text(change))])
+        }
+        "set_project_repository" | "import_file" | "connect_task" | "connector_state"
         | "discard_changes" | "list_connections" | "set_connection_state" | "disconnect_task" => {
             return Err(invalid(format!("Rattleboard doesn't have '{tool}' yet.")));
         }
@@ -682,15 +687,36 @@ fn task_history(state: &State, task: &TaskItem, actor: Option<&str>) -> Value {
     Value::Array(entries)
 }
 
+/// What was deleted from the project, newest first.
+fn project_history(state: &State, project: &Project, actor: Option<&str>) -> Value {
+    let mut entries = Vec::new();
+    for entry in state.deletions.values().rev() {
+        if entry.project_id != project.id || (actor.is_some() && actor != Some(entry.actor.as_str())) {
+            continue;
+        }
+        entries.push(object(vec![
+            ("change", Value::Text(format!("e{}", entry.seq))),
+            ("item", text(&entry.item)),
+            ("item_id", text(&entry.item_id)),
+            ("at", Value::Int(entry.at)),
+            ("field", text("deleted")),
+            ("from", text(&entry.name)),
+            ("to", text("")),
+            ("actor", text(&entry.actor)),
+        ]));
+    }
+    Value::Array(entries)
+}
+
 fn get_history(state: &State, args: &Args<'_>) -> Result<Value, CoreError> {
     let id = args.required("id")?;
     let actor = args.text("actor").filter(|actor| !actor.is_empty());
     if !id.contains('-') {
         let project = project_by_key(state, &id)?;
-        return Err(invalid(format!(
-            "Rattleboard keeps no history of projects yet, only of tasks, like {}-1.",
-            project.key
-        )));
+        return Ok(object(vec![
+            ("project", text(&project.key)),
+            ("history", project_history(state, &project, actor.as_deref())),
+        ]));
     }
     let (context, task) = find_task(state, &id)?;
     Ok(object(vec![
