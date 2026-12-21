@@ -1,9 +1,10 @@
 //! The Rattleboard desktop app.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
+use rattleboard_client::program;
 
 use crate::desk::{Close, Desk, NewTask, Search};
 
@@ -15,18 +16,6 @@ mod sidebar;
 mod style;
 #[cfg(test)]
 mod tests;
-
-/// `RATTLEBOARD_BIN`, or the installed one. An app launcher's PATH may not have `~/.local/bin`.
-fn server() -> PathBuf {
-    if let Some(program) = std::env::var_os("RATTLEBOARD_BIN") {
-        return program.into();
-    }
-    let installed =
-        std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/bin/rattleboard"));
-    installed
-        .filter(|path| path.exists())
-        .unwrap_or_else(|| "rattleboard".into())
-}
 
 fn store() -> Result<Option<PathBuf>, String> {
     let mut args = std::env::args_os().skip(1);
@@ -71,7 +60,7 @@ fn main() {
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| Desk::new(server(), store, window, cx))
+                cx.new(|cx| Desk::new(program(), store, window, cx))
             })
             .detach_and_log_err(cx);
             cx.activate(true);

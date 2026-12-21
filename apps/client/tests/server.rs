@@ -4,12 +4,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use async_channel::Receiver;
-use rattleboard_client::{Board, Client, Event};
+use rattleboard_client::{Board, Client, Event, program};
 use serde_json::{Value, json};
-
-fn program() -> PathBuf {
-    std::env::var_os("RATTLEBOARD_BIN").map_or("rattleboard".into(), PathBuf::from)
-}
 
 fn folder(name: &str) -> PathBuf {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -60,8 +56,8 @@ fn calls_are_answered_and_changes_are_seen_by_others() {
     let second = one.call("create_task", json!({ "project": "nope", "title": "b" }));
     assert!(wait(&second).unwrap_err().contains("nope"));
     assert_eq!(wait(&first).unwrap()["id"], "WEB-1");
-    assert_eq!(wait(&one_events), Event::Changed);
-    assert_eq!(wait(&two_events), Event::Changed);
+    assert_eq!(wait(&one_events), Event::Changed { others: false });
+    assert_eq!(wait(&two_events), Event::Changed { others: true });
 
     let board = board(&mut two);
     let task = board.task_named("WEB-1").unwrap();

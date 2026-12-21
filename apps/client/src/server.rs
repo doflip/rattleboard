@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -13,12 +13,25 @@ use serde_json::{Value, json};
 /// The version of `serve` that this was written for.
 const PROTOCOL: i64 = 1;
 
+/// The `rattleboard` to start: the one in `RATTLEBOARD_BIN`, or else the installed one. An app launcher's
+/// PATH may not have `~/.local/bin`.
+pub fn program() -> PathBuf {
+    if let Some(program) = std::env::var_os("RATTLEBOARD_BIN") {
+        return program.into();
+    }
+    let installed =
+        std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/bin/rattleboard"));
+    installed
+        .filter(|path| path.exists())
+        .unwrap_or_else(|| "rattleboard".into())
+}
+
 pub type Answer = Result<Value, String>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    /// Someone changed the board; this app too.
-    Changed,
+    /// Someone changed the board. Without `others`, only this app did.
+    Changed { others: bool },
     /// The board can't be read. `Changed` follows when it can again.
     Failed(String),
     /// The server ended, and with it all calls. The last event.
@@ -149,7 +162,9 @@ fn read(stdout: impl BufRead, waiting: &Waiting, events: &Sender<Event>) -> Opti
                         "The app and `rattleboard` {version} don't fit together. Update both."
                     ));
                 }
-                "changed" => Event::Changed,
+                "changed" => Event::Changed {
+                    others: message["others"].as_bool().unwrap_or(true),
+                },
                 "failed" => {
                     Event::Failed(message["error"].as_str().unwrap_or_default().to_string())
                 }

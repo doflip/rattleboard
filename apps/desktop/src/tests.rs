@@ -35,7 +35,14 @@ impl Stage<'_> {
         cx.executor().allow_parking();
         let mut desk = None;
         let window = cx.add_window(|window, cx| {
-            let view = cx.new(|cx| Desk::new(crate::server(), Some(store.clone()), window, cx));
+            let view = cx.new(|cx| {
+                Desk::new(
+                    rattleboard_client::program(),
+                    Some(store.clone()),
+                    window,
+                    cx,
+                )
+            });
             desk = Some(view.clone());
             Root::new(view, window, cx)
         });
@@ -103,7 +110,7 @@ impl Drop for Stage<'_> {
 
 /// The command line, as an agent would change the board.
 fn run(store: &Path, args: &[&str]) -> Value {
-    let done = Command::new(crate::server())
+    let done = Command::new(rattleboard_client::program())
         .arg("--store")
         .arg(store)
         .args(args)
