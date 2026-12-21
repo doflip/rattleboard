@@ -47,8 +47,13 @@ A proved crate can't depend on an unproved one, so the rules worth proving go in
    archiving the task, and changes from the command line that show no key. Not proved: that `core/src/edit.rt` does
    what the model in `specs/Task.antt` does, that the file lock lets one process write at a time, and claims without a
    key, from old export files.
+2. **Task numbers: done**, in `numbers/`. Over any number of new tasks, deletions and imports, a new task gets a number
+   that no task of the project ever had (`never_reused`), and each new number is above the ones given before
+   (`always_rising`), both in `proofs/Fresh.antt`. When a project runs out of numbers, adding a task is refused. Left
+   out: an import that replaces everything starts the counters again from the file, as in OpenBoard, and a file may
+   itself give two tasks the same number. Not proved: that `core/` keeps the counter as `specs/Project.antt` does, and
+   the file lock.
 
 Next:
-2. **Ids:** item numbers within a project are unique and strictly increasing.
 3. **JSON:** `parse(write(x)) == x` for the export format.
 4. **Log replay:** replaying the log reproduces the snapshot.

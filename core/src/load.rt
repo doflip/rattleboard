@@ -90,7 +90,7 @@ impl<'a> Tx<'a> {
         for task in &file.tasks {
             if task.number <= 0 {
                 self.check_task_project(task)?;
-                let number = self.take_task_number(&task.project_id);
+                let number = self.take_task_number(&task.project_id)?;
                 self.place_task(task, number, file.version)?;
             }
         }

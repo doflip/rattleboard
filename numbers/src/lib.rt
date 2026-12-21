@@ -1,0 +1,47 @@
+#![targets("x86_64-linux")]
+//! Which number a new task gets, like the 12 of WEB-12.
+//!
+//! A project has a counter: the number its next task gets. It stays above every number the project has
+//! seen, so the number of a deleted task isn't given out again.
+//!
+//! `specs/Lib.antt` says what each function answers, and `proofs/Fresh.antt` proves what that means for
+//! a project over any number of new tasks and imports.
+
+/// A counter that got this far has run out: this number is never given to a new task. It is the
+/// largest that the store and export files can hold.
+pub const END: u64 = 9_223_372_036_854_775_807;
+
+/// The number for a new task when the counter is at `next`, or `None` when there are none left. The
+/// counter goes to the number after it.
+#[total]
+pub fn take(next: u64) -> Option<u64>
+    ensures { result ≡ specs.take next }
+{
+    if next < END { Some(next) } else { None }
+}
+
+/// Where a counter at `next` goes once a task has the number `used`.
+#[total]
+pub fn pass(next: u64, used: u64) -> u64
+    ensures { result ≡ specs.pass next used }
+{
+    if used < next {
+        next
+    } else if used < END {
+        used + 1
+    } else {
+        END
+    }
+}
+
+/// Where a counter at `next` goes once tasks have the numbers `used`, as after an import.
+#[total]
+pub fn pass_all(next: u64, used: &[u64]) -> u64
+    ensures { result ≡ specs.pass_all next used.now }
+{
+    let mut counter = next;
+    for &number in used {
+        counter = pass(counter, number);
+    }
+    counter
+}

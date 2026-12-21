@@ -1,0 +1,5 @@
+-- What the code promises is in `Rules`. `Project` puts the rules to work on a project's tasks.
+pub mod Rules
+pub mod Project
+
+pub from Rattle.numbers.specs.Rules use pass, pass_all, take

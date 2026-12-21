@@ -1,0 +1,50 @@
+-- What happens to a project's numbers. This is a model of `core/src/edit.rt` and `core/src/load.rt`,
+-- which ask `take` and `pass_all`. That they do so is tested, not proved.
+from RattleGenerated.Prelude use List, None, Option, Some, [], ℕ, ⊤, ◌++◌, ◌<◌, ◌∷◌, ◌≢◌
+from Rattle.numbers.specs.Rules use pass, pass_all, take
+
+pub record Project : Type 0 where
+  -- The counter.
+  pub next : ℕ
+  -- Every number a task here ever had, also of tasks that are deleted by now.
+  pub seen : List ℕ
+  -- The numbers given to new tasks, the latest first.
+  pub given : List ℕ
+
+pub data Event : Type 0 where
+  -- Someone adds a task.
+  adds : Event
+  -- An import is done, and the project's tasks now have these numbers.
+  imports : (numbers : List ℕ) → Event
+
+abbrev pub new : Project
+new = record { next = 1; seen = []; given = [] }
+
+abbrev pub added : Project → Option ℕ → Project
+added project None = project
+added project (Some number) =
+  record { next = pass project.next number; seen = number ∷ project.seen; given = number ∷ project.given }
+
+abbrev pub step : Project → Event → Project
+step project adds = added project (take project.next)
+step project (imports numbers) =
+  record { next = pass_all project.next numbers; seen = numbers ++ project.seen; given = project.given }
+
+abbrev pub run : Project → List Event → Project
+run project [] = project
+run project (event ∷ rest) = run (step project event) rest
+
+-- Every number in the list is below `bound`.
+abbrev pub Below : ℕ → List ℕ → Type 0
+Below _ [] = ⊤
+Below bound (number ∷ rest) = (number < bound) × Below bound rest
+
+-- No number in the list is `number`.
+abbrev pub Unseen : ℕ → List ℕ → Type 0
+Unseen _ [] = ⊤
+Unseen number (other ∷ rest) = (number ≢ other) × Unseen number rest
+
+-- The latest first, each is above all the ones before it.
+abbrev pub Rising : List ℕ → Type 0
+Rising [] = ⊤
+Rising (number ∷ rest) = Below number rest × Rising rest

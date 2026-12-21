@@ -1,0 +1,14 @@
+-- The rules for task numbers.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, None, Option, Some, [], cond, ltb, ℕ, ◌+◌, ◌∷◌
+from Rattle.numbers.types use END
+
+abbrev pub take : ℕ → Option ℕ
+take next = cond (ltb next END) (Some next) None
+
+abbrev pub pass : ℕ → ℕ → ℕ
+pass next used = cond (ltb used next) next (cond (ltb used END) (used + 1) END)
+
+abbrev pub pass_all : ℕ → List ℕ → ℕ
+pass_all next [] = next
+pass_all next (used ∷ rest) = pass_all (pass next used) rest
