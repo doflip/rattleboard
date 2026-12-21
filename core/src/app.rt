@@ -4,12 +4,16 @@
 use crate::edit::Tx;
 use crate::error::CoreError;
 use crate::json::{Json, Value};
+use crate::rows;
 use crate::state::State;
 use crate::store::Store;
 use crate::tools::{self, Args, invalid, object, optional, text};
 
 /// Runs one of the app's own calls, or else the tool of that name.
 pub fn call(store: &mut Store, name: &str, args: &Value) -> Result<Value, CoreError> {
+    if let Some(name) = name.strip_prefix("store.") {
+        return rows::call(store, name, args);
+    }
     let own = Args { value: args };
     match name {
         "get_board" => Ok(board(store.read()?)),
@@ -20,7 +24,7 @@ pub fn call(store: &mut Store, name: &str, args: &Value) -> Result<Value, CoreEr
     }
 }
 
-fn rows<'a, T: Json + 'a, I: Iterator<Item = &'a T>>(rows: I) -> Value {
+fn all<'a, T: Json + 'a, I: Iterator<Item = &'a T>>(rows: I) -> Value {
     Value::Array(rows.map(|row| row.write()).collect())
 }
 
@@ -30,15 +34,15 @@ fn board(state: &State) -> Value {
     let repositories = state.repositories.values().map(|row| (row.project_id.clone(), text(&row.path)));
     let blocked = state.blocked_task_ids(None);
     object(vec![
-        ("projects", rows(state.projects.values())),
+        ("projects", all(state.projects.values())),
         ("repositories", Value::Object(repositories.collect())),
-        ("lanes", rows(state.lanes.values())),
-        ("labels", rows(state.labels.values())),
-        ("cycles", rows(state.cycles.values())),
-        ("modules", rows(state.modules.values())),
-        ("tasks", rows(state.tasks.values())),
-        ("pins", rows(state.pins.values())),
-        ("links", rows(state.links.values())),
+        ("lanes", all(state.lanes.values())),
+        ("labels", all(state.labels.values())),
+        ("cycles", all(state.cycles.values())),
+        ("modules", all(state.modules.values())),
+        ("tasks", all(state.tasks.values())),
+        ("pins", all(state.pins.values())),
+        ("links", all(state.links.values())),
         ("blocked", Value::Array(blocked.iter().map(|id| text(id)).collect())),
     ])
 }
