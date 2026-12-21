@@ -31,7 +31,8 @@ Reference: `vendor/openboard/core` (~18k lines of Rust). Target: `core/` (`board
 ## Where the command differs from `openboard`
 
 - Each call is one transaction. OpenBoard's `edit` can save the title and then refuse the agent session.
-- `project-add` and `import` make the store if there is none, since there is no app to do it.
+- `project-add` and `import` make the store if there is none, since there is no app to do it. So does `mcp`, unless it
+  was given a path (`--store` or `RATTLEBOARD_STORE`).
 - `--store` without a path is refused instead of ignored.
 - `search_tasks` works inside a batch. OpenBoard fails there ("cannot start a transaction").
 - Errors about an import or export file name the file.
