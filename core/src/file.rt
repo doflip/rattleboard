@@ -1,0 +1,259 @@
+//! The store's file: an append-only log, one JSON object per line.
+//!
+//! The first line names the format and this copy of the file (its generation). Every other line is a
+//! transaction: the row changes it made, all or none. A transaction counts once its line is whole and
+//! on disk. A crash can only leave a last line with no end, which readers skip and the next write cuts.
+//!
+//! Every process holds the lock file beside it while it reads (shared) or writes (exclusive). When the
+//! log outgrows the data, it is replaced by a new file that starts with a snapshot; the new generation
+//! tells other processes to read it from the start.
+
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::Path;
+use std::time::Duration;
+
+use crate::error::CoreError;
+use crate::json::{Json, Value, field, json_record};
+use crate::state::{Op, State};
+
+const FORMAT: &str = "rattleboard";
+const VERSION: i64 = 1;
+/// How long to wait for another process that is writing.
+const LOCK_TIMEOUT_MS: u64 = 5_000;
+/// A log smaller than this is never replaced by a snapshot.
+const MIN_COMPACT_BYTES: u64 = 1024 * 1024;
+
+struct Header {
+    format: String,
+    version: i64,
+    generation: String,
+}
+
+json_record!(Header { format, version, generation });
+
+pub struct LogFile {
+    path: String,
+    lock: File,
+    /// Which copy of the file was read. Empty when it has to be read from the start.
+    generation: String,
+    /// The end of the last whole line that was read.
+    end: u64,
+    /// The end of the snapshot the file starts with.
+    base: u64,
+}
+
+/// Readers share the lock; a writer has it alone. The system lets go of it if the process dies.
+#[derive(Clone, Copy)]
+pub enum Lock {
+    Shared,
+    Exclusive,
+}
+
+fn storage(what: &str, path: &str, error: std::io::Error) -> CoreError {
+    CoreError::Storage { message: format!("Couldn't {what} {path}: {error}.") }
+}
+
+impl LogFile {
+    /// Opens the store's lock file. The log itself is read by `refresh`.
+    pub fn open(path: &str) -> Result<LogFile, CoreError> {
+        if let Some(parent) = Path::new(path).parent() {
+            fs::create_dir_all(parent).map_err(|error| storage("create the folder of", path, error))?;
+        }
+        let lock_path = format!("{path}.lock");
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true);
+        let lock = options.open(lock_path.as_str()).map_err(|error| storage("open", &lock_path, error))?;
+        Ok(LogFile { path: path.to_string(), lock, generation: String::new(), end: 0, base: 0 })
+    }
+
+    pub fn exists(&self) -> bool {
+        Path::new(self.path.as_str()).exists()
+    }
+
+    pub fn lock(&self, how: Lock) -> Result<(), CoreError> {
+        let mut waited = 0;
+        loop {
+            let answer = match how {
+                Lock::Shared => self.lock.try_lock_shared(),
+                Lock::Exclusive => self.lock.try_lock(),
+            };
+            match answer {
+                Ok(()) => return Ok(()),
+                Err(TryLockError::Error(error)) => return Err(storage("lock", &self.path, error)),
+                Err(TryLockError::WouldBlock) => {}
+            }
+            if waited >= LOCK_TIMEOUT_MS {
+                return Err(CoreError::Storage {
+                    message: format!("{} is busy: another process has held it for 5 seconds.", self.path),
+                });
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            waited += 2;
+        }
+    }
+
+    pub fn unlock(&self) {
+        let _ = self.lock.unlock();
+    }
+
+    /// Makes the next `refresh` read the file from the start.
+    pub fn forget(&mut self) {
+        self.generation = String::new();
+    }
+
+    /// Brings `state` up to date with what other processes wrote. Call it with the lock held.
+    pub fn refresh(&mut self, state: &mut State) -> Result<(), CoreError> {
+        let mut file = File::open(self.path.as_str()).map_err(|error| storage("open", &self.path, error))?;
+        let (header, header_end) = self.header(&mut file)?;
+        let size = file.seek(SeekFrom::End(0)).map_err(|error| storage("read", &self.path, error))?;
+        // Shorter than what was read: someone put an older copy back.
+        if header.generation != self.generation || size < self.end {
+            // Only a whole read replaces the state; until then the next refresh starts over.
+            self.generation = String::new();
+            let mut fresh = State::new(String::new());
+            self.end = header_end;
+            self.base = header_end;
+            self.read_on(&mut file, &mut fresh)?;
+            if fresh.meta.device.is_empty() {
+                return Err(self.damaged("it has no device id"));
+            }
+            *state = fresh;
+            self.generation = header.generation;
+            return Ok(());
+        }
+        let result = self.read_on(&mut file, state);
+        if result.is_err() {
+            self.forget();
+        }
+        result
+    }
+
+    fn damaged(&self, problem: &str) -> CoreError {
+        CoreError::Storage { message: format!("{} is damaged: {problem}.", self.path) }
+    }
+
+    fn header(&self, file: &mut File) -> Result<(Header, u64), CoreError> {
+        let foreign = || CoreError::Storage { message: format!("{} is not a Rattleboard file.", self.path) };
+        let mut start = [0u8; 256];
+        let mut length = 0;
+        while length < start.len() {
+            let count = file.read(&mut start[length..]).map_err(|error| storage("read", &self.path, error))?;
+            if count == 0 {
+                break;
+            }
+            length += count;
+        }
+        let end = start.iter().position(|byte| *byte == b'\n').ok_or_else(foreign)?;
+        let line = String::from_utf8(start[..end].to_vec()).map_err(|_| foreign())?;
+        let value = Value::parse(&line).map_err(|_| foreign())?;
+        let header = Header::read(&value).map_err(|_| foreign())?;
+        if header.format.as_str() != FORMAT || header.generation.is_empty() {
+            return Err(foreign());
+        }
+        if header.version != VERSION {
+            return Err(CoreError::Storage {
+                message: format!("{} was written by another version of Rattleboard ({}).", self.path, header.version),
+            });
+        }
+        Ok((header, end as u64 + 1))
+    }
+
+    /// Applies the whole lines after `end`.
+    fn read_on(&mut self, file: &mut File, state: &mut State) -> Result<(), CoreError> {
+        let mut bytes = Vec::new();
+        file.seek(SeekFrom::Start(self.end)).map_err(|error| storage("read", &self.path, error))?;
+        file.read_to_end(&mut bytes).map_err(|error| storage("read", &self.path, error))?;
+        let mut start = 0;
+        while let Some(length) = bytes[start..].iter().position(|byte| *byte == b'\n') {
+            let at = self.end;
+            let wrong = |problem: String| self.damaged(&format!("the change at byte {at} can't be read ({problem})"));
+            let line = std::str::from_utf8(&bytes[start..start + length]).map_err(|_| wrong("not text".to_string()))?;
+            let value = Value::parse(line).map_err(wrong)?;
+            let ops: Vec<Op> = field(&value, "ops", None).map_err(wrong)?;
+            let snapshot: bool = field(&value, "snapshot", Some(false)).map_err(wrong)?;
+            for op in ops {
+                state.apply(op);
+            }
+            start += length + 1;
+            self.end = at + length as u64 + 1;
+            if snapshot {
+                self.base = self.end;
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes one transaction and waits until it is on disk. Call it after `refresh`, with the
+    /// exclusive lock held since. After an error the file is as before, or is read again to see.
+    pub fn append(&mut self, ops: &[Op], actor: &str, at: i64) -> Result<(), CoreError> {
+        let mut line = transaction(ops, actor, at, false).compact();
+        line.push('\n');
+        let mut options = OpenOptions::new();
+        options.write(true);
+        let mut file = options.open(self.path.as_str()).map_err(|error| storage("open", &self.path, error))?;
+        // Cuts what a crash left of an unfinished line.
+        let written = file
+            .set_len(self.end)
+            .and_then(|_| file.seek(SeekFrom::Start(self.end)))
+            .and_then(|_| file.write_all(line.as_bytes()))
+            .and_then(|_| file.sync_data());
+        if let Err(error) = written {
+            let _ = file.set_len(self.end);
+            self.forget();
+            return Err(storage("write to", &self.path, error));
+        }
+        self.end += line.len() as u64;
+        Ok(())
+    }
+
+    /// Whether the changes since the snapshot take more room than the snapshot.
+    pub fn is_long(&self) -> bool {
+        self.end - self.base > self.base.max(MIN_COMPACT_BYTES)
+    }
+
+    /// Replaces the file with one that holds only `state`, in one step: a crash leaves the old file or
+    /// the new one. It also makes the first file. Call it with the exclusive lock held.
+    pub fn replace(&mut self, state: &State, generation: String, at: i64) -> Result<(), CoreError> {
+        let header = Header { format: FORMAT.to_string(), version: VERSION, generation };
+        let mut text = header.write().compact();
+        text.push('\n');
+        text.push_str(&transaction(&state.snapshot(), "", at, true).compact());
+        text.push('\n');
+        let new_path = format!("{}.new", self.path);
+        let mut file = File::create(new_path.as_str()).map_err(|error| storage("create", &new_path, error))?;
+        file.write_all(text.as_bytes())
+            .and_then(|_| file.sync_all())
+            .map_err(|error| storage("write to", &new_path, error))?;
+        fs::rename(new_path.as_str(), self.path.as_str()).map_err(|error| storage("replace", &self.path, error))?;
+        self.sync_folder();
+        self.generation = header.generation;
+        self.end = text.len() as u64;
+        self.base = self.end;
+        Ok(())
+    }
+
+    /// Makes a rename last through a power cut. Some file systems refuse this, and the file is whole
+    /// either way.
+    fn sync_folder(&self) {
+        let folder = match Path::new(self.path.as_str()).parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        if let Ok(folder) = File::open(folder) {
+            let _ = folder.sync_all();
+        }
+    }
+}
+
+fn transaction(ops: &[Op], actor: &str, at: i64, snapshot: bool) -> Value {
+    let mut fields = vec![("at".to_string(), Value::Int(at))];
+    if snapshot {
+        fields.push(("snapshot".to_string(), Value::Bool(true)));
+    }
+    if !actor.is_empty() {
+        fields.push(("actor".to_string(), Value::Text(actor.to_string())));
+    }
+    fields.push(("ops".to_string(), Value::Array(ops.iter().map(|op| op.write()).collect())));
+    Value::Object(fields)
+}

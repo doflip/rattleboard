@@ -1,0 +1,254 @@
+//! Loading an export file into the store.
+
+use std::collections::BTreeSet;
+
+use crate::edit::Tx;
+use crate::error::CoreError;
+use crate::model::{
+    AgentSession, DEFAULT_PROJECT_ICON, Lane, LinkKind, OutsideLink, PROJECT_COLORS, Project, TaskItem, TaskStatus,
+    normalize_agent, normalized_key, normalized_theme_colors, suggested_key,
+};
+use crate::state::{Row, Table};
+use crate::transfer::ExportFile;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportMode {
+    /// Deletes everything in the store, then loads the file.
+    Replace,
+    /// Adds items from the file and overwrites items that have the same id.
+    Merge,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportSummary {
+    pub projects: usize,
+    pub tasks: usize,
+}
+
+impl<'a> Tx<'a> {
+    pub fn import(&mut self, file: &ExportFile, mode: ImportMode) -> Result<ImportSummary, CoreError> {
+        if mode == ImportMode::Replace {
+            for project in self.state.projects_in_order(true) {
+                self.delete_project(&project.id)?;
+            }
+        }
+        for (index, project) in file.projects.iter().enumerate() {
+            let wanted = normalized_key(&project.key).unwrap_or_else(|_| suggested_key(&project.name));
+            let placed = Project {
+                key: self.unique_key(&wanted, &project.id),
+                // Version 8 files can mean no icon by an empty one; older ones never left it empty on purpose.
+                icon: if file.version >= 8 {
+                    project.icon.trim().to_string()
+                } else {
+                    non_empty_or(&project.icon, DEFAULT_PROJECT_ICON)
+                },
+                color: non_empty_or(&project.color, PROJECT_COLORS[index % PROJECT_COLORS.len()]),
+                theme_colors: normalized_theme_colors(&project.theme_colors)
+                    .map_err(|_| CoreError::import(format!("Project '{}' has an invalid theme.", project.name)))?,
+                theme_intensity: project.theme_intensity.clamp(0, 100),
+                theme_grain: project.theme_grain.clamp(0, 100),
+                ..project.clone()
+            };
+            self.put(Row::Project(placed));
+        }
+        for row in &file.lanes {
+            self.check_project("Lane", &row.name, &row.project_id)?;
+            self.put(Row::Lane(row.clone()));
+        }
+        for row in &file.labels {
+            self.check_project("Label", &row.name, &row.project_id)?;
+            self.put(Row::Label(row.clone()));
+        }
+        for row in &file.cycles {
+            self.check_project("Cycle", &row.name, &row.project_id)?;
+            self.put(Row::Cycle(row.clone()));
+        }
+        for row in &file.modules {
+            self.check_project("Module", &row.name, &row.project_id)?;
+            self.put(Row::Module(row.clone()));
+        }
+        for project in &file.projects {
+            if self.state.lanes_of(&project.id).is_empty() {
+                self.insert_default_lanes(&project.id)?;
+            }
+        }
+
+        // Numbered tasks first, so tasks from older files get numbers above every number already in use.
+        let mut project_ids: BTreeSet<String> = BTreeSet::new();
+        for task in &file.tasks {
+            project_ids.insert(task.project_id.clone());
+            if task.number > 0 {
+                self.place_task(task, task.number, file.version)?;
+            }
+        }
+        for project_id in project_ids.iter() {
+            if self.state.projects.contains_key(project_id.as_str()) {
+                self.sync_next_number(project_id);
+            }
+        }
+        for task in &file.tasks {
+            if task.number <= 0 {
+                self.check_task_project(task)?;
+                let number = self.take_task_number(&task.project_id);
+                self.place_task(task, number, file.version)?;
+            }
+        }
+        self.end_finished_claims()?;
+
+        // History of tasks in the file replaces what the store had for them.
+        let mut cleared: BTreeSet<String> = BTreeSet::new();
+        for change in &file.history {
+            if self.state.tasks.contains_key(change.task_id.as_str()) {
+                if cleared.insert(change.task_id.clone()) {
+                    self.clear_history(&change.task_id);
+                }
+                self.add_history(change.clone(), false, String::new(), String::new());
+            }
+        }
+        // A pin whose item is missing or in another project is dropped, not an error. A pin for an
+        // item that already has one replaces it.
+        for pin in &file.pins {
+            if self.project_of_item(pin.kind, &pin.item_id) == Ok(pin.project_id.clone()) {
+                match self.state.pin_for_item(pin.kind, &pin.item_id) {
+                    Some(existing) if existing.id != pin.id => self.delete(Table::Pin, &existing.id),
+                    _ => {}
+                }
+                self.put(Row::Pin(pin.clone()));
+            }
+        }
+        // Links whose source or target task is missing (or malformed) are dropped, not an error.
+        for link in &file.links {
+            let valid = self.state.tasks.contains_key(link.source_item.as_str())
+                && match (link.kind, &link.target_item, &link.target_ref) {
+                    (LinkKind::Evidence, None, Some(reference)) => !reference.trim().is_empty(),
+                    (LinkKind::Blocks | LinkKind::Relates, Some(target), None) => {
+                        *target != link.source_item && self.state.tasks.contains_key(target.as_str())
+                    }
+                    _ => false,
+                };
+            if valid {
+                self.put(Row::Link(link.clone()));
+            }
+        }
+        // An outside link goes with its task; one whose task or outside item is taken here is dropped.
+        for link in &file.outside_links {
+            let Ok(connector) = normalize_agent(&link.connector) else { continue };
+            let link = OutsideLink { connector, ..link.clone() };
+            let clash = self.state.outside_links.values().any(|other| {
+                other.id != link.id
+                    && other.connector == link.connector
+                    && (other.outside_id == link.outside_id || other.task_id == link.task_id)
+            });
+            if !clash && !link.outside_id.trim().is_empty() && self.state.tasks.contains_key(link.task_id.as_str()) {
+                self.put(Row::Outside(link));
+            }
+        }
+        Ok(ImportSummary { projects: file.projects.len(), tasks: file.tasks.len() })
+    }
+
+    fn check_project(&self, what: &str, name: &str, project_id: &str) -> Result<(), CoreError> {
+        if self.state.projects.contains_key(project_id) {
+            return Ok(());
+        }
+        Err(CoreError::import(format!("{what} '{name}' belongs to a project that is not in the file.")))
+    }
+
+    fn check_task_project(&self, task: &TaskItem) -> Result<(), CoreError> {
+        if self.state.projects.contains_key(task.project_id.as_str()) {
+            return Ok(());
+        }
+        Err(CoreError::import(format!(
+            "Task '{}' belongs to a project that is not in the file or the store.",
+            task.title
+        )))
+    }
+
+    fn place_task(&mut self, task: &TaskItem, number: i64, version: i64) -> Result<(), CoreError> {
+        self.check_task_project(task)?;
+        let lane = self.lane_for(task)?;
+        let cycle_id = match &task.cycle_id {
+            Some(id) if self.state.cycle(id).is_ok_and(|row| row.project_id == task.project_id) => Some(id.clone()),
+            _ => None,
+        };
+        let module_id = match &task.module_id {
+            Some(id) if self.state.module(id).is_ok_and(|row| row.project_id == task.project_id) => Some(id.clone()),
+            _ => None,
+        };
+        let mut placed = TaskItem { lane_id: lane.id.clone(), number, cycle_id, module_id, ..task.clone() }
+            .with_status(lane.status, self.now);
+        let existing = self.state.tasks.get(task.id.as_str()).cloned();
+        let live_claim = match &existing {
+            Some(saved) => saved.agent_session.holds(),
+            None => false,
+        };
+        // An older export cannot express an intentional unlink.
+        if version < 10 {
+            if let Some(saved) = existing {
+                placed.commit_id = saved.commit_id;
+                placed.commit_date = saved.commit_date;
+            }
+        }
+        self.save_task(&placed);
+        // A claim live in the store stays: the agent holding it is still at work. Otherwise the file's
+        // agent comes in, but no longer working: a claim in a file is stale, so it arrives handed
+        // back. Files before version 9 know nothing of agents: a task in the store keeps its own.
+        if !live_claim && version >= 9 {
+            let (agent, session) = imported_claim(&placed);
+            self.write_agent(&placed.id, &agent, session, "")?;
+        }
+        let mut label_ids = task.label_ids.clone();
+        label_ids.retain(|id| self.state.label(id).is_ok_and(|row| row.project_id == task.project_id));
+        self.set_labels(&task.id, &label_ids)
+    }
+
+    /// The task's own lane when it exists in the same project, else the first lane with the task's status.
+    fn lane_for(&mut self, task: &TaskItem) -> Result<Lane, CoreError> {
+        if let Some(lane) = self.state.lanes.get(task.lane_id.as_str()) {
+            if lane.project_id == task.project_id {
+                return Ok(lane.clone());
+            }
+        }
+        if self.state.lanes_of(&task.project_id).is_empty() {
+            self.insert_default_lanes(&task.project_id)?;
+        }
+        let lanes = self.state.lanes_of(&task.project_id);
+        let own = lanes.iter().position(|lane| lane.status == task.status).unwrap_or(0);
+        Ok(lanes[own].clone())
+    }
+
+    /// A lane the file retypes to Done can finish tasks only the store had: their claims end too.
+    fn end_finished_claims(&mut self) -> Result<(), CoreError> {
+        let mut finished = Vec::new();
+        for task in self.state.tasks.values() {
+            let lane_is_done = match self.state.lanes.get(task.lane_id.as_str()) {
+                Some(lane) => lane.status == TaskStatus::Done,
+                None => false,
+            };
+            if task.agent_session != AgentSession::None
+                && (task.archived_at.is_some() || task.status == TaskStatus::Done || lane_is_done)
+            {
+                finished.push((task.id.clone(), task.agent.clone()));
+            }
+        }
+        for (id, agent) in finished {
+            self.write_agent(&id, &agent, AgentSession::None, "")?;
+        }
+        Ok(())
+    }
+}
+
+/// The agent fields a task from a file may bring: a valid name, and a session that holds nothing.
+fn imported_claim(task: &TaskItem) -> (String, AgentSession) {
+    let Ok(agent) = normalize_agent(&task.agent) else { return (String::new(), AgentSession::None) };
+    let finished = task.status == TaskStatus::Done || task.archived_at.is_some();
+    let session = match task.agent_session {
+        _ if finished => AgentSession::None,
+        AgentSession::Working | AgentSession::Blocked => AgentSession::Idle,
+        session => session,
+    };
+    (agent, session)
+}
+
+fn non_empty_or(value: &str, fallback: &str) -> String {
+    if value.trim().is_empty() { fallback.to_string() } else { value.to_string() }
+}
