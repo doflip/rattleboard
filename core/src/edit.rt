@@ -688,6 +688,26 @@ impl<'a> Tx<'a> {
         Ok(edited)
     }
 
+    /// Like `update_task`, for an editor that started from `base`: only the fields that differ from
+    /// `base` are saved, onto the task as it is now, so what others changed meanwhile stays.
+    pub fn update_task_from(&mut self, base: TaskItem, edited: TaskItem) -> Result<TaskItem, CoreError> {
+        let saved = self.state.task(&edited.id)?;
+        // A commit id and its timestamp travel together.
+        let same_commit = edited.commit_id == base.commit_id && edited.commit_date == base.commit_date;
+        self.update_task(TaskItem {
+            title: if edited.title != base.title { edited.title } else { saved.title.clone() },
+            notes: if edited.notes != base.notes { edited.notes } else { saved.notes.clone() },
+            kind: if edited.kind != base.kind { edited.kind } else { saved.kind },
+            priority: if edited.priority != base.priority { edited.priority } else { saved.priority },
+            due_date: if edited.due_date != base.due_date { edited.due_date } else { saved.due_date.clone() },
+            commit_id: if same_commit { saved.commit_id.clone() } else { edited.commit_id },
+            commit_date: if same_commit { saved.commit_date.clone() } else { edited.commit_date },
+            cycle_id: if edited.cycle_id != base.cycle_id { edited.cycle_id } else { saved.cycle_id.clone() },
+            module_id: if edited.module_id != base.module_id { edited.module_id } else { saved.module_id.clone() },
+            ..saved
+        })
+    }
+
     /// Replaces the task's labels. Every label must belong to the task's project.
     pub fn set_task_labels(&mut self, task_id: &str, label_ids: &[String]) -> Result<TaskItem, CoreError> {
         let task = self.state.task(task_id)?;

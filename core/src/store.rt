@@ -15,6 +15,8 @@ pub struct Store {
     file: Option<LogFile>,
     state: State,
     actor: String,
+    /// How often others had changed the board when it was read.
+    changes_by_others: u64,
 }
 
 pub fn now_millis() -> i64 {
@@ -29,7 +31,7 @@ impl Store {
     pub fn open(path: &str) -> Result<Store, CoreError> {
         let state = State::new(random_hex(8)?);
         if path == IN_MEMORY {
-            return Ok(Store { file: None, state, actor: String::new() });
+            return Ok(Store { file: None, state, actor: String::new(), changes_by_others: 0 });
         }
         let mut file = LogFile::open(path)?;
         if !file.exists() {
@@ -39,7 +41,7 @@ impl Store {
             file.unlock();
             made?;
         }
-        let mut store = Store { file: Some(file), state, actor: String::new() };
+        let mut store = Store { file: Some(file), state, actor: String::new(), changes_by_others: 0 };
         store.read()?;
         Ok(store)
     }
@@ -53,11 +55,16 @@ impl Store {
     pub fn read(&mut self) -> Result<&State, CoreError> {
         if let Some(file) = &mut self.file {
             file.lock(Lock::Shared)?;
-            let result = file.refresh(&mut self.state);
+            let result = catch_up(file, &mut self.state, &mut self.changes_by_others);
             file.unlock();
             result?;
         }
         Ok(&self.state)
+    }
+
+    /// Goes up when the board was read, or written to, after others had changed it.
+    pub fn changes_by_others(&self) -> u64 {
+        self.changes_by_others
     }
 
     /// How much of the file was read: another copy or a longer one means that the board changed.
@@ -83,7 +90,7 @@ impl Store {
 
     fn write_locked<T, F: FnOnce(&mut Tx<'_>) -> Result<T, CoreError>>(&mut self, edit: F) -> Result<T, CoreError> {
         if let Some(file) = &mut self.file {
-            file.refresh(&mut self.state)?;
+            catch_up(file, &mut self.state, &mut self.changes_by_others)?;
         }
         let now = now_millis();
         let mut tx = Tx::new(&mut self.state, &self.actor, now);
@@ -109,6 +116,16 @@ impl Store {
         }
         Ok(value)
     }
+}
+
+/// Reads what others wrote, with the lock held.
+fn catch_up(file: &mut LogFile, state: &mut State, changes_by_others: &mut u64) -> Result<(), CoreError> {
+    let before = file.place();
+    file.refresh(state)?;
+    if file.place() != before {
+        *changes_by_others += 1;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -150,6 +167,24 @@ mod tests {
         let state = store.read().unwrap().clone();
         assert!(state.links.is_empty());
         assert_eq!(*Store::open(&path).unwrap().read().unwrap(), state);
+    }
+
+    #[test]
+    fn only_changes_by_others_are_counted() {
+        let path = board("others");
+        let mut one = Store::open(&path).unwrap();
+        let mut two = Store::open(&path).unwrap();
+        let (start_one, start_two) = (one.changes_by_others(), two.changes_by_others());
+        let lane = todo(&mut one);
+        add(&mut one, &lane, "a");
+        one.read().unwrap();
+        assert_eq!(one.changes_by_others(), start_one);
+        // Also when the first look at them is a write of its own.
+        add(&mut two, &lane, "b");
+        assert_eq!(two.changes_by_others(), start_two + 1);
+        one.read().unwrap();
+        one.read().unwrap();
+        assert_eq!(one.changes_by_others(), start_one + 1);
     }
 
     #[test]

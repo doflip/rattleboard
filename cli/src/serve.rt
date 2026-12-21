@@ -2,7 +2,8 @@
 //!
 //! One JSON object per line. The app sends `{"id": 7, "call": "move_task", "args": {…}}` and gets
 //! `{"id": 7, "answer": …}` or `{"id": 7, "error": "…"}`. On its own the server sends
-//! `{"event": "ready", …}` once, `{"event": "changed"}` after anyone changed the board, the app too,
+//! `{"event": "ready", …}` once, `{"event": "changed", "others": …}` after anyone changed the board,
+//! where `others` is false if only this app did,
 //! and `{"event": "failed", "error": "…"}` when the board can't be read. The calls are those of
 //! `board::app`.
 
@@ -41,6 +42,7 @@ pub fn serve(store: &mut Store) -> Result<(), String> {
         return Ok(());
     }
     let mut seen = store.place();
+    let mut others = store.changes_by_others();
     let mut problem = String::new();
     loop {
         let answer = match calls.recv_timeout(Duration::from_millis(LOOK_EVERY_MS)) {
@@ -62,7 +64,8 @@ pub fn serve(store: &mut Store) -> Result<(), String> {
             problem = failure;
             let event = if problem.is_empty() {
                 seen = store.place();
-                object(vec![("event", text("changed"))])
+                others = store.changes_by_others();
+                changed(true)
             } else {
                 object(vec![("event", text("failed")), ("error", text(&problem))])
             };
@@ -71,11 +74,17 @@ pub fn serve(store: &mut Store) -> Result<(), String> {
             }
         } else if problem.is_empty() && store.place() != seen {
             seen = store.place();
-            if !send(&object(vec![("event", text("changed"))]))? {
+            let by_others = store.changes_by_others() != others;
+            others = store.changes_by_others();
+            if !send(&changed(by_others))? {
                 return Ok(());
             }
         }
     }
+}
+
+fn changed(others: bool) -> Value {
+    object(vec![("event", text("changed")), ("others", Value::Bool(others))])
 }
 
 fn answer(store: &mut Store, line: &str) -> Option<Value> {

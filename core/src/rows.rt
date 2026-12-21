@@ -1,0 +1,291 @@
+//! OpenBoard's store functions as calls, for apps that were written against its core: `store.tasks`
+//! is `ProjectStore::tasks`, with the same parameter names, whole rows, and row ids. The connectors'
+//! functions, `suggest_project_key`, `import_external` and the moves between swimlanes are missing.
+
+use crate::edit::Tx;
+use crate::error::CoreError;
+use crate::json::{Json, Value};
+use crate::load::ImportMode;
+use crate::model::{
+    AgentSession, Cycle, LinkKind, Module, PinKind, Project, TaskItem, TaskLabel, TaskStatus, ThemeMode,
+    normalized_theme_colors, required_text,
+};
+use crate::search::search;
+use crate::state::State;
+use crate::store::{Store, now_millis};
+use crate::tools::{invalid, object, optional, text};
+use crate::transfer::ExportFile;
+
+/// Calls that only read, so they don't make other processes wait.
+const READING: [&str; 18] = [
+    "projects", "lanes", "labels", "cycles", "modules", "tasks", "task", "archived_tasks", "pins",
+    "item_links", "blocked_task_ids", "task_history", "search", "project_repository", "commit_details", "resolve_commit",
+    "export_json", "export_project_json",
+];
+
+/// Runs `store.<name>`.
+pub fn call(store: &mut Store, name: &str, args: &Value) -> Result<Value, CoreError> {
+    let args = Fields { value: args };
+    if READING.contains(&name) { read(store.read()?, name, &args) } else { store.write(|tx| edit(tx, name, &args)) }
+}
+
+struct Fields<'a> {
+    value: &'a Value,
+}
+
+impl<'a> Fields<'a> {
+    /// A field that is missing reads like null.
+    fn get<T: Json>(&self, name: &str) -> Result<T, CoreError> {
+        T::read(self.value.get(name).unwrap_or(&Value::Null)).map_err(|problem| invalid(format!("'{name}': {problem}.")))
+    }
+
+    fn text(&self, name: &str) -> Result<String, CoreError> {
+        self.get::<String>(name)
+    }
+
+    /// A position or an amount, 0 or more.
+    fn count(&self, name: &str) -> Result<usize, CoreError> {
+        let count = self.get::<i64>(name)?;
+        if count < 0 { Err(invalid(format!("'{name}' is 0 or more."))) } else { Ok(count as usize) }
+    }
+}
+
+fn rows<T: Json>(rows: Vec<T>) -> Value {
+    Value::Array(rows.iter().map(|row| row.write()).collect())
+}
+
+fn read(state: &State, name: &str, args: &Fields<'_>) -> Result<Value, CoreError> {
+    Ok(match name {
+        "projects" => rows(state.projects_in_order(args.get::<bool>("include_archived")?)),
+        "lanes" => rows(state.lanes_of(&args.text("project_id")?)),
+        "labels" => rows(state.labels_of(&args.text("project_id")?)),
+        "cycles" => rows(state.cycles_of(&args.text("project_id")?)),
+        "modules" => rows(state.modules_of(&args.text("project_id")?)),
+        "tasks" => rows(state.tasks_of(&args.text("project_id")?)),
+        "archived_tasks" => rows(state.archived_tasks_of(&args.text("project_id")?)),
+        "pins" => rows(state.pins_of(&args.text("project_id")?)),
+        "task" => match state.tasks.get(args.text("id")?.as_str()) {
+            Some(task) => task.write(),
+            None => Value::Null,
+        },
+        "item_links" => match args.get::<Option<String>>("task_id")? {
+            Some(id) => rows(state.links_of(&id)),
+            None => {
+                let mut links: Vec<_> = state.links.values().cloned().collect();
+                links.sort_by_key(|link| (link.created_at, link.id.clone()));
+                rows(links)
+            }
+        },
+        "blocked_task_ids" => {
+            let project = args.get::<Option<String>>("project_id")?;
+            rows(state.blocked_task_ids(project.as_deref()))
+        }
+        "task_history" => rows(state.history_of(&args.text("task_id")?)),
+        "search" => {
+            let found = search(state, &args.text("query")?, args.count("limit")?);
+            object(vec![
+                ("projects", rows(found.projects)),
+                ("tasks", rows(found.tasks)),
+                ("modules", rows(found.modules)),
+            ])
+        }
+        "project_repository" => {
+            let project = state.project(&args.text("project_id")?)?;
+            optional(&state.repository_of(&project.id))
+        }
+        "commit_details" => {
+            let project = args.text("project_id")?;
+            let commit = state.commit_details(&project, &args.text("id")?)?;
+            object(vec![
+                ("id", text(&commit.id)),
+                ("repository", optional(&state.repository_of(&project))),
+                ("text", text(&commit.text)),
+                ("github_url", optional(&commit.github_url)),
+            ])
+        }
+        "resolve_commit" => {
+            let commit = state.resolve_commit(&args.text("project_id")?, &args.text("id")?)?;
+            object(vec![("id", text(&commit.id)), ("timestamp", text(&commit.timestamp))])
+        }
+        "export_json" => text(&state.export(None, now_millis())?.to_json()),
+        "export_project_json" => text(&state.export(Some(&args.text("project_id")?), now_millis())?.to_json()),
+        other => return Err(unknown(other)),
+    })
+}
+
+fn unknown(name: &str) -> CoreError {
+    invalid(format!("Unknown call 'store.{name}'."))
+}
+
+fn edit(tx: &mut Tx<'_>, name: &str, args: &Fields<'_>) -> Result<Value, CoreError> {
+    Ok(match name {
+        "create_project_from" => create_project(tx, args)?.write(),
+        "update_project" => tx.update_project(args.get::<Project>("project")?)?.write(),
+        "move_project" => rows(tx.move_project(&args.text("id")?, args.count("index")?)?),
+        "set_project_archived" => tx.set_project_archived(&args.text("id")?, args.get::<bool>("archived")?)?.write(),
+        "delete_project" => done(tx.delete_project(&args.text("id")?)?),
+        "set_project_repository" => {
+            let path = args.get::<Option<String>>("path")?.unwrap_or_default();
+            done(tx.set_project_repository(&args.text("project_id")?, &path)?)
+        }
+
+        "create_lane" => {
+            let status = args.get::<TaskStatus>("status")?;
+            tx.create_lane(&args.text("project_id")?, &args.text("name")?, status)?.write()
+        }
+        "rename_lane" => tx.rename_lane(&args.text("id")?, &args.text("name")?)?.write(),
+        "set_lane_status" => tx.set_lane_status(&args.text("id")?, args.get::<TaskStatus>("status")?)?.write(),
+        "move_lane" => rows(tx.move_lane(&args.text("id")?, args.count("index")?)?),
+        "delete_lane" => done(tx.delete_lane(&args.text("id")?, &args.text("move_tasks_to")?)?),
+
+        "create_label" => tx.create_label(&args.text("project_id")?, &args.text("name")?, &args.text("color")?)?.write(),
+        "update_label" => {
+            let label = args.get::<TaskLabel>("label")?;
+            tx.update_label(&label.id, &label.name, &label.color)?.write()
+        }
+        "delete_label" => done(tx.delete_label(&args.text("id")?)?),
+
+        "create_cycle" => {
+            let (start, end) = (args.text("start_date")?, args.text("end_date")?);
+            tx.create_cycle(&args.text("project_id")?, &args.text("name")?, &start, &end)?.write()
+        }
+        "update_cycle" => {
+            let cycle = args.get::<Cycle>("cycle")?;
+            tx.update_cycle(&cycle.id, &cycle.name, &cycle.start_date, &cycle.end_date)?.write()
+        }
+        "delete_cycle" => done(tx.delete_cycle(&args.text("id")?)?),
+
+        "create_module" => {
+            let description = args.text("description")?;
+            tx.create_module(&args.text("project_id")?, &args.text("name")?, &description)?.write()
+        }
+        "update_module" => {
+            let module = args.get::<Module>("module")?;
+            tx.update_module(&module.id, &module.name, &module.description)?.write()
+        }
+        "set_module_archived" => tx.set_module_archived(&args.text("id")?, args.get::<bool>("archived")?)?.write(),
+        "delete_module" => done(tx.delete_module(&args.text("id")?)?),
+
+        "create_task" => {
+            tx.create_task(&args.text("lane_id")?, &args.text("title")?, args.get::<bool>("at_top")?)?.write()
+        }
+        "update_task" => tx.update_task(args.get::<TaskItem>("task")?)?.write(),
+        "update_task_from" => {
+            tx.update_task_from(args.get::<TaskItem>("base")?, args.get::<TaskItem>("edited")?)?.write()
+        }
+        "set_task_labels" => tx.set_task_labels(&args.text("task_id")?, &args.get::<Vec<String>>("label_ids")?)?.write(),
+        "move_task" => tx.move_task(&args.text("id")?, &args.text("lane_id")?, args.count("index")?)?.write(),
+        "set_task_status" => tx.set_task_status(&args.text("id")?, args.get::<TaskStatus>("status")?)?.write(),
+        "archive_task" => tx.archive_task(&args.text("id")?)?.write(),
+        "restore_task" => tx.restore_task(&args.text("id")?)?.write(),
+        "delete_task" => done(tx.delete_task(&args.text("id")?)?),
+        "release_task" => {
+            let (agent, claim) = (args.get::<Option<String>>("agent")?, args.get::<Option<String>>("claim")?);
+            tx.release_task(&args.text("id")?, agent.as_deref(), claim.as_deref())?.write()
+        }
+        "set_agent_session" => {
+            let (agent, claim) = (args.get::<Option<String>>("agent")?, args.get::<Option<String>>("claim")?);
+            let session = args.get::<AgentSession>("session")?;
+            tx.set_agent_session(&args.text("id")?, session, agent.as_deref(), claim.as_deref())?.write()
+        }
+
+        "pin_item" => tx.pin_item(args.get::<PinKind>("kind")?, &args.text("item_id")?)?.write(),
+        "unpin_item" => done(tx.unpin_item(args.get::<PinKind>("kind")?, &args.text("item_id")?)),
+        "move_pin" => rows(tx.move_pin(&args.text("id")?, args.count("index")?)?),
+        "create_item_link" => {
+            let item = args.get::<Option<String>>("target_item")?;
+            let reference = args.get::<Option<String>>("target_ref")?;
+            let kind = args.get::<LinkKind>("kind")?;
+            tx.create_item_link(&args.text("source_item")?, kind, item.as_deref(), reference.as_deref())?.write()
+        }
+        "delete_item_link" => done(tx.delete_item_link(&args.text("id")?)?),
+        "restore_change" => done(tx.restore_change(&args.text("change")?)?),
+        "import_json" => {
+            let mode = match args.text("mode")?.as_str() {
+                "replace" => ImportMode::Replace,
+                "merge" => ImportMode::Merge,
+                _ => return Err(invalid("'mode' is replace or merge.".to_string())),
+            };
+            let summary = tx.import(&ExportFile::parse(&args.text("json")?)?, mode)?;
+            object(vec![
+                ("projects", Value::Int(summary.projects as i64)),
+                ("tasks", Value::Int(summary.tasks as i64)),
+            ])
+        }
+        other => return Err(unknown(other)),
+    })
+}
+
+fn done(_: ()) -> Value {
+    Value::Null
+}
+
+/// A project with the look that the New Project form gives it. An empty color takes the next one.
+fn create_project(tx: &mut Tx<'_>, args: &Fields<'_>) -> Result<Project, CoreError> {
+    let name = required_text(&args.text("name")?, "Project name")?;
+    let theme_colors = normalized_theme_colors(&args.get::<Vec<String>>("theme_colors")?)?;
+    let created = tx.create_project(&name, &args.text("key")?)?;
+    tx.update_project(Project {
+        icon: args.text("icon")?,
+        color: args.text("color")?.trim().to_string(),
+        theme_colors,
+        theme_mode: args.get::<ThemeMode>("theme_mode")?,
+        theme_intensity: args.get::<i64>("theme_intensity")?,
+        theme_grain: args.get::<i64>("theme_grain")?,
+        ..created
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::IN_MEMORY;
+
+    fn run(store: &mut Store, name: &str, args: &str) -> Result<Value, String> {
+        call(store, name, &Value::parse(args).unwrap()).map_err(|error| error.to_string())
+    }
+
+    fn id(row: &Value) -> String {
+        row.get("id").unwrap().as_text().unwrap().to_string()
+    }
+
+    const NEW: &str = r##"{"name":"Web","key":"","icon":" star ","color":"","theme_colors":["#ff00aa"],"theme_mode":"dark",
+        "theme_intensity":300,"theme_grain":5}"##;
+
+    #[test]
+    fn a_new_project_gets_its_look_at_once() {
+        let mut store = Store::open(IN_MEMORY).unwrap();
+        let project = run(&mut store, "create_project_from", NEW).unwrap();
+        let shown = project.compact();
+        assert!(shown.contains(r##""theme_colors":["#FF00AA"],"theme_mode":"dark","theme_intensity":100"##), "{shown}");
+        assert!(shown.contains(r#""icon":"star","color":"indigo""#), "{shown}");
+        assert!(run(&mut store, "create_project_from", &NEW.replace("#ff00aa", "red")).is_err());
+        assert_eq!(store.read().unwrap().projects.len(), 1);
+    }
+
+    #[test]
+    fn an_old_editor_only_saves_what_it_changed() {
+        let mut store = Store::open(IN_MEMORY).unwrap();
+        let project = id(&run(&mut store, "create_project_from", NEW).unwrap());
+        let lanes = run(&mut store, "lanes", &format!(r#"{{"project_id":"{project}"}}"#)).unwrap();
+        let Value::Array(lanes) = lanes else { panic!("no lanes") };
+        let lane = id(&lanes[1]);
+        let args = format!(r#"{{"lane_id":"{lane}","title":"a","at_top":false}}"#);
+        let base = run(&mut store, "create_task", &args).unwrap().compact();
+        let other = base.replace(r#""priority":"none""#, r#""priority":"high""#);
+        run(&mut store, "update_task", &format!(r#"{{"task":{other}}}"#)).unwrap();
+        let edited = base.replace(r#""title":"a""#, r#""title":"b""#);
+        let saved = run(&mut store, "update_task_from", &format!(r#"{{"base":{base},"edited":{edited}}}"#)).unwrap();
+        let shown = saved.compact();
+        assert!(shown.contains(r#""title":"b""#) && shown.contains(r#""priority":"high""#), "{shown}");
+    }
+
+    #[test]
+    fn what_is_missing_or_unknown_is_refused() {
+        let mut store = Store::open(IN_MEMORY).unwrap();
+        assert!(run(&mut store, "lanes", "{}").unwrap_err().starts_with("'project_id': invalid type: null"));
+        assert_eq!(run(&mut store, "nope", "{}").unwrap_err(), "Unknown call 'store.nope'.");
+        assert_eq!(run(&mut store, "task", r#"{"id":"x"}"#).unwrap(), Value::Null);
+        assert!(run(&mut store, "move_lane", r#"{"id":"x","index":-1}"#).is_err());
+    }
+}
