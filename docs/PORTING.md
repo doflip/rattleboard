@@ -42,6 +42,14 @@ Reference: `vendor/openboard/core` (~18k lines of Rust). Target: `core/` (`board
   `+00:00` here, which OpenBoard can import.
 - Without a linked repository, the error doesn't point to Project Settings.
 
+## The desktop app's server
+
+`rattleboard serve` (`cli/src/serve.rt`, `core/src/app.rt`) isn't in OpenBoard, whose apps link its core. It takes one
+JSON call per line and answers with the call's `id`. It has every tool, and what only an app needs: `get_board` (all
+rows with their ids), `recent_commits`, `move_task`, `move_project`, `archive_project`, and deleting projects, lanes,
+labels and modules. After any change, also the app's own, it sends `{"event":"changed"}`; it looks for one every 250 ms.
+Cycles, pins and project themes can be read, but have no edits yet.
+
 ## What is proved
 
 A proved crate can't depend on an unproved one, so the rules worth proving go in small crates of their own that

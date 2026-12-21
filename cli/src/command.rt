@@ -13,6 +13,8 @@ pub enum Command {
     Batch,
     /// The MCP server, on stdin and stdout.
     Mcp,
+    /// The desktop app's server, on stdin and stdout.
+    Serve,
 }
 
 /// OpenBoard commands that aren't ported.
@@ -148,6 +150,10 @@ pub fn parse_command(args: &[String]) -> Result<Command, CoreError> {
         "mcp" => {
             words.exactly(0, "")?;
             return Ok(Command::Mcp);
+        }
+        "serve" => {
+            words.exactly(0, "")?;
+            return Ok(Command::Serve);
         }
         "projects" => "list_projects",
         "tasks" => {

@@ -13,7 +13,7 @@ No GUI: Rattle only targets Linux executables.
 | `json/` | JSON values, reader and writer. Proved: what is written reads back as the same value |
 | `journal/` | The log's lines and what their changes make. Proved: after writes, crashes and snapshots it holds the right board |
 | `git/` | The one Rust file: it starts `git` for `core/src/git.rt`, since Rattle's library can't start programs |
-| `cli/` | `rattleboard` binary; `rattleboard mcp` is the stdio MCP server |
+| `cli/` | `rattleboard` binary; `rattleboard mcp` is the stdio MCP server, and `rattleboard serve` what the desktop app talks to |
 | `vendor/openboard/` | Reference implementation (Rust). Read-only. |
 | `vendor/rattle/` | Compiler, std library, skills. Read-only. |
 | `docs/PORTING.md` | What is ported, what is replaced, what is dropped |

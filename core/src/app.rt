@@ -1,0 +1,153 @@
+//! What a desktop app needs beside the tools: whole rows with their ids, and the edits that agents
+//! and the command don't get. Items are named by their row id here, not like `WEB-12`.
+
+use crate::edit::Tx;
+use crate::error::CoreError;
+use crate::json::{Json, Value};
+use crate::state::State;
+use crate::store::Store;
+use crate::tools::{self, Args, invalid, object, optional, text};
+
+/// Runs one of the app's own calls, or else the tool of that name.
+pub fn call(store: &mut Store, name: &str, args: &Value) -> Result<Value, CoreError> {
+    let own = Args { value: args };
+    match name {
+        "get_board" => Ok(board(store.read()?)),
+        "recent_commits" => recent_commits(store.read()?, &own),
+        "move_task" | "move_project" | "archive_project" | "delete_project" | "delete_lane" | "delete_label"
+        | "delete_module" => store.write(|tx| edit(tx, name, &own)),
+        _ => tools::call(store, name, args),
+    }
+}
+
+fn rows<'a, T: Json + 'a, I: Iterator<Item = &'a T>>(rows: I) -> Value {
+    Value::Array(rows.map(|row| row.write()).collect())
+}
+
+/// Every row but the history, as in an export file, in no order but that of `sort_order`. Claim keys
+/// are left out: they belong to the agents that hold them.
+fn board(state: &State) -> Value {
+    let repositories = state.repositories.values().map(|row| (row.project_id.clone(), text(&row.path)));
+    let blocked = state.blocked_task_ids(None);
+    object(vec![
+        ("projects", rows(state.projects.values())),
+        ("repositories", Value::Object(repositories.collect())),
+        ("lanes", rows(state.lanes.values())),
+        ("labels", rows(state.labels.values())),
+        ("cycles", rows(state.cycles.values())),
+        ("modules", rows(state.modules.values())),
+        ("tasks", rows(state.tasks.values())),
+        ("pins", rows(state.pins.values())),
+        ("links", rows(state.links.values())),
+        ("blocked", Value::Array(blocked.iter().map(|id| text(id)).collect())),
+    ])
+}
+
+/// The newest commits of the project's repository, to choose one from.
+fn recent_commits(state: &State, args: &Args<'_>) -> Result<Value, CoreError> {
+    let commits = state.recent_commits(&args.required("project")?)?;
+    let shown = commits.iter().map(|commit| {
+        object(vec![
+            ("commit_id", text(&commit.id)),
+            ("commit_date", text(&commit.timestamp)),
+            ("title", text(&commit.title)),
+        ])
+    });
+    Ok(Value::Array(shown.collect()))
+}
+
+fn index(args: &Args<'_>) -> Result<usize, CoreError> {
+    match args.value.get("index") {
+        Some(Value::Int(index)) if *index >= 0 => Ok(*index as usize),
+        _ => Err(invalid("'index' is a position, 0 or more.".to_string())),
+    }
+}
+
+fn edit(tx: &mut Tx<'_>, name: &str, args: &Args<'_>) -> Result<Value, CoreError> {
+    let id = args.required("id")?;
+    match name {
+        "move_task" => {
+            // By the task it goes before, not by a position: the app doesn't show archived tasks, and
+            // others may have moved some since it drew the lane.
+            let lane = args.required("lane_id")?;
+            let mut order = tx.state.task_ids_in_lane(&lane);
+            order.retain(|other| *other != id);
+            let index = match args.filled("before") {
+                Some(before) => order.iter().position(|other| *other == before).unwrap_or(order.len()),
+                None => order.len(),
+            };
+            Ok(tx.move_task(&id, &lane, index)?.write())
+        }
+        "move_project" => {
+            tx.move_project(&id, index(args)?)?;
+            Ok(tx.state.project(&id)?.write())
+        }
+        "archive_project" => {
+            let archived = match args.value.get("archived") {
+                Some(Value::Bool(archived)) => *archived,
+                _ => return Err(invalid("'archived' is true or false.".to_string())),
+            };
+            Ok(tx.set_project_archived(&id, archived)?.write())
+        }
+        _ => {
+            match name {
+                "delete_project" => tx.delete_project(&id)?,
+                "delete_lane" => tx.delete_lane(&id, &args.required("move_tasks_to")?)?,
+                "delete_label" => tx.delete_label(&id)?,
+                "delete_module" => tx.delete_module(&id)?,
+                _ => return Err(invalid(format!("Unknown call '{name}'."))),
+            }
+            Ok(object(vec![("deleted", Value::Text(id))]))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::IN_MEMORY;
+
+    fn run(store: &mut Store, name: &str, args: String) -> Result<Value, String> {
+        call(store, name, &Value::parse(&args).unwrap()).map_err(|error| error.to_string())
+    }
+
+    fn add(store: &mut Store, title: &str) -> String {
+        run(store, "create_task", format!(r#"{{"project":"WEB","title":"{title}"}}"#)).unwrap();
+        store.read().unwrap().tasks.values().find(|task| task.title == title).unwrap().id.clone()
+    }
+
+    #[test]
+    fn a_task_goes_before_the_one_it_was_dropped_on() {
+        let mut store = Store::open(IN_MEMORY).unwrap();
+        run(&mut store, "create_project", r#"{"name":"Website","key":"WEB"}"#.to_string()).unwrap();
+        let ids: Vec<String> = ["a", "b", "c", "d"].iter().map(|title| add(&mut store, title)).collect();
+        run(&mut store, "archive_task", r#"{"id":"WEB-1"}"#.to_string()).unwrap();
+        let project = store.read().unwrap().projects_in_order(false)[0].id.clone();
+        let lane = store.read().unwrap().task(&ids[0]).unwrap().lane_id;
+        let shown = |store: &mut Store| -> String {
+            store.read().unwrap().tasks_of(&project).iter().map(|task| task.title.clone()).collect::<Vec<String>>().concat()
+        };
+        let drop = |id: &str, before: &str| format!(r#"{{"id":"{id}","lane_id":"{lane}","before":{before}}}"#);
+        run(&mut store, "move_task", drop(&ids[3], &format!("\"{}\"", ids[1]))).unwrap();
+        assert_eq!(shown(&mut store), "dbc");
+        run(&mut store, "move_task", drop(&ids[3], "null")).unwrap();
+        assert_eq!(shown(&mut store), "bcd");
+        assert!(run(&mut store, "move_task", drop("nope", "null")).is_err());
+        assert_eq!(shown(&mut store), "bcd");
+    }
+
+    #[test]
+    fn the_board_has_every_row_but_no_claim_key() {
+        let mut store = Store::open(IN_MEMORY).unwrap();
+        run(&mut store, "create_project", r#"{"name":"Website","key":"WEB"}"#.to_string()).unwrap();
+        add(&mut store, "a");
+        let claimed = run(&mut store, "claim_task", r#"{"id":"WEB-1","agent":"claude"}"#.to_string()).unwrap();
+        let key = claimed.get("claim").unwrap().as_text().unwrap().to_string();
+        let board = run(&mut store, "get_board", "{}".to_string()).unwrap().compact();
+        assert!(board.contains(r#""agent":"claude""#) && !board.contains(&key));
+        let project = store.read().unwrap().projects_in_order(false)[0].id.clone();
+        run(&mut store, "delete_project", format!(r#"{{"id":"{project}"}}"#)).unwrap();
+        let board = run(&mut store, "get_board", "{}".to_string()).unwrap();
+        assert_eq!(board.get("tasks"), Some(&Value::Array(Vec::new())));
+    }
+}

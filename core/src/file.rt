@@ -67,6 +67,11 @@ impl LogFile {
         Ok(LogFile { path: path.to_string(), lock, generation: String::new(), end: 0, base: 0 })
     }
 
+    /// The copy of the file that was read, and the end of what was read of it.
+    pub fn place(&self) -> (String, u64) {
+        (self.generation.clone(), self.end)
+    }
+
     pub fn exists(&self) -> bool {
         Path::new(self.path.as_str()).exists()
     }

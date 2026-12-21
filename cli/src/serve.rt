@@ -1,0 +1,139 @@
+//! `rattleboard serve`: the desktop app's line to the board, on stdin and stdout.
+//!
+//! One JSON object per line. The app sends `{"id": 7, "call": "move_task", "args": {…}}` and gets
+//! `{"id": 7, "answer": …}` or `{"id": 7, "error": "…"}`. On its own the server sends
+//! `{"event": "ready", …}` once, `{"event": "changed"}` after anyone changed the board, the app too,
+//! and `{"event": "failed", "error": "…"}` when the board can't be read. The calls are those of
+//! `board::app`.
+
+use std::io::{BufRead, ErrorKind, Write};
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::time::Duration;
+
+use board::app;
+use board::json::Value;
+use board::store::Store;
+
+/// Goes up when an app made for the last one would no longer work.
+const PROTOCOL: i64 = 1;
+/// How often to look for changes that other processes made.
+const LOOK_EVERY_MS: u64 = 250;
+
+/// Answers calls until stdin ends or nobody reads the answers.
+pub fn serve(store: &mut Store) -> Result<(), String> {
+    let (sender, calls) = channel::<Result<String, String>>();
+    std::thread::spawn_detached(move || {
+        for line in std::io::stdin().lock().lines() {
+            let line = line.map_err(|error| format!("Couldn't read a call from stdin: {error}."));
+            let failed = line.is_err();
+            if sender.send(line).is_err() || failed {
+                return;
+            }
+        }
+    });
+
+    let ready = vec![
+        ("event", text("ready")),
+        ("protocol", Value::Int(PROTOCOL)),
+        ("version", text(board::version())),
+    ];
+    if !send(&object(ready))? {
+        return Ok(());
+    }
+    let mut seen = store.place();
+    let mut problem = String::new();
+    loop {
+        let answer = match calls.recv_timeout(Duration::from_millis(LOOK_EVERY_MS)) {
+            Ok(line) => answer(store, &line?),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        };
+        if let Some(answer) = answer {
+            if !send(&answer)? {
+                return Ok(());
+            }
+        }
+        let failure = match store.read() {
+            Ok(_) => String::new(),
+            Err(error) => error.to_string(),
+        };
+        if failure != problem {
+            // Says it once, and what is there again once it can be read.
+            problem = failure;
+            let event = if problem.is_empty() {
+                seen = store.place();
+                object(vec![("event", text("changed"))])
+            } else {
+                object(vec![("event", text("failed")), ("error", text(&problem))])
+            };
+            if !send(&event)? {
+                return Ok(());
+            }
+        } else if problem.is_empty() && store.place() != seen {
+            seen = store.place();
+            if !send(&object(vec![("event", text("changed"))]))? {
+                return Ok(());
+            }
+        }
+    }
+}
+
+fn answer(store: &mut Store, line: &str) -> Option<Value> {
+    if line.trim().is_empty() {
+        return None;
+    }
+    let call = match Value::parse(line) {
+        Ok(call) => call,
+        Err(problem) => return Some(failure(Value::Null, &format!("The call isn't JSON ({problem})."))),
+    };
+    let id = call.get("id").cloned().unwrap_or(Value::Null);
+    let Some(name) = call.get("call").and_then(|name| name.as_text()) else {
+        return Some(failure(id, "A call is {\"id\": …, \"call\": …, \"args\": {…}}."));
+    };
+    let no_args = object(Vec::new());
+    Some(match app::call(store, name, call.get("args").unwrap_or(&no_args)) {
+        Ok(answer) => object(vec![("id", id), ("answer", answer)]),
+        Err(error) => failure(id, &error.to_string()),
+    })
+}
+
+/// Whether there is still someone to read it.
+fn send(message: &Value) -> Result<bool, String> {
+    let mut stdout = std::io::stdout();
+    match writeln!(stdout, "{}", message.compact()).and_then(|_| stdout.flush()) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(false),
+        Err(error) => Err(format!("Couldn't write an answer: {error}.")),
+    }
+}
+
+fn failure(id: Value, message: &str) -> Value {
+    object(vec![("id", id), ("error", text(message))])
+}
+
+fn text(value: &str) -> Value {
+    Value::Text(value.to_string())
+}
+
+fn object(fields: Vec<(&str, Value)>) -> Value {
+    Value::Object(fields.into_iter().map(|(name, value)| (name.to_string(), value)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use board::store::IN_MEMORY;
+
+    #[test]
+    fn each_call_gets_an_answer_with_its_id() {
+        let mut store = Store::open(IN_MEMORY).unwrap();
+        let mut say = |line: &str| answer(&mut store, line).map(|answer| answer.compact());
+        let made = say(r#"{"id":1,"call":"create_project","args":{"name":"Web","key":"WEB"}}"#).unwrap();
+        assert!(made.starts_with(r#"{"id":1,"answer":{"#), "{made}");
+        assert!(say(r#"{"id":"b","call":"get_board"}"#).unwrap().contains(r#""key":"WEB""#));
+        assert_eq!(say(r#"{"id":2,"call":"nope"}"#).unwrap(), r#"{"id":2,"error":"Unknown tool 'nope'."}"#);
+        assert!(say("{").unwrap().starts_with(r#"{"id":null,"error":"The call isn't JSON"#));
+        assert!(say("[]").unwrap().contains("A call is"));
+        assert_eq!(say(" "), None);
+    }
+}

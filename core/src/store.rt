@@ -60,6 +60,14 @@ impl Store {
         Ok(&self.state)
     }
 
+    /// How much of the file was read: another copy or a longer one means that the board changed.
+    pub fn place(&self) -> (String, u64) {
+        match &self.file {
+            Some(file) => file.place(),
+            None => (String::new(), 0),
+        }
+    }
+
     /// Runs `edit` as one transaction: when it fails, or can't be saved, nothing changes. What it reads
     /// can't change under it, since other processes wait for it to finish.
     pub fn write<T, F: FnOnce(&mut Tx<'_>) -> Result<T, CoreError>>(&mut self, edit: F) -> Result<T, CoreError> {

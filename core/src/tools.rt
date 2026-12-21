@@ -186,22 +186,22 @@ fn edit(tx: &mut Tx<'_>, tool: &str, args: &Value) -> Result<Value, CoreError> {
     Ok(sorted(answer))
 }
 
-fn invalid(message: String) -> CoreError {
+pub(crate) fn invalid(message: String) -> CoreError {
     CoreError::invalid(message)
 }
 
-fn text(value: &str) -> Value {
+pub(crate) fn text(value: &str) -> Value {
     Value::Text(value.to_string())
 }
 
-fn optional(value: &Option<String>) -> Value {
+pub(crate) fn optional(value: &Option<String>) -> Value {
     match value {
         Some(value) => text(value),
         None => Value::Null,
     }
 }
 
-fn object(fields: Vec<(&str, Value)>) -> Value {
+pub(crate) fn object(fields: Vec<(&str, Value)>) -> Value {
     Value::Object(fields.into_iter().map(|(name, value)| (name.to_string(), value)).collect())
 }
 
@@ -209,8 +209,8 @@ fn same_name(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b.trim())
 }
 
-struct Args<'a> {
-    value: &'a Value,
+pub(crate) struct Args<'a> {
+    pub(crate) value: &'a Value,
 }
 
 impl<'a> Args<'a> {
@@ -223,11 +223,11 @@ impl<'a> Args<'a> {
     }
 
     /// The text, unless it is missing or blank.
-    fn filled(&self, key: &str) -> Option<String> {
+    pub(crate) fn filled(&self, key: &str) -> Option<String> {
         self.text(key).filter(|text| !text.trim().is_empty())
     }
 
-    fn required(&self, key: &str) -> Result<String, CoreError> {
+    pub(crate) fn required(&self, key: &str) -> Result<String, CoreError> {
         self.filled(key).ok_or_else(|| invalid(format!("'{key}' is required.")))
     }
 
