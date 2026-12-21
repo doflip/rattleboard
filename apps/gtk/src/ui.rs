@@ -908,6 +908,11 @@ fn draw_icon(name: &str, cr: &cairo::Context) {
                 poly(cr, &[(8.0 + a.cos() * 4.6, 8.0 + a.sin() * 4.6), (8.0 + a.cos() * 6.2, 8.0 + a.sin() * 6.2)]);
             }
         }
+        "commit" => {
+            poly(cr, &[(1.5, 8.0), (5.2, 8.0)]);
+            poly(cr, &[(10.8, 8.0), (14.5, 8.0)]);
+            circle(cr, 8.0, 8.0, 2.8);
+        }
         "calendar" => {
             rrect(cr, 2.5, 3.5, 11.0, 10.0, 1.5);
             poly(cr, &[(2.5, 6.5), (13.5, 6.5)]);

@@ -48,7 +48,7 @@ fn notes_text(view: &gtk::TextView) -> String {
     buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string()
 }
 
-fn prop(icon: &'static str, title: &str, value: &impl IsA<gtk::Widget>) -> gtk::Box {
+pub fn prop(icon: &'static str, title: &str, value: &impl IsA<gtk::Widget>) -> gtk::Box {
     let row = ui::hbox(10);
     row.add_css_class("ob-sep");
     row.set_height_request(40);
@@ -347,6 +347,9 @@ pub fn build(app: &A) {
                 a.edit_task(&tid, |t| t.module_id = module);
             }),
         ));
+        for row in crate::commits::rows(app, &task) {
+            body.append(&row);
+        }
         fill_agent(app, &agent_slot, &task);
         body.append(&agent_slot);
 

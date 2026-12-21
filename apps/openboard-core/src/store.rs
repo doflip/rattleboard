@@ -63,13 +63,19 @@ impl Line {
 
     fn call(&mut self, path: &str, name: &str, args: &Value) -> Answer<Value> {
         self.listen();
-        let answer = self
-            .start(path)?
-            .call(&format!("store.{name}"), args.clone());
+        let answer = self.start(path)?.call(&serve_name(name), args.clone());
         answer
             .recv_blocking()
             .unwrap_or_else(|_| Err("The board's server ended.".to_string()))
             .map_err(CoreError)
+    }
+}
+
+/// `serve` has the functions of OpenBoard's store under `store.`, and its own without it.
+fn serve_name(name: &str) -> String {
+    match name {
+        "recent_commits" => name.to_string(),
+        _ => format!("store.{name}"),
     }
 }
 
@@ -168,6 +174,32 @@ impl ProjectStore {
             "resolve_commit",
             json!({ "project_id": project_id, "id": id }),
         )
+    }
+
+    /// Saves the Project Settings form in one go; when any part is refused, nothing is saved.
+    pub fn save_project_settings(
+        &self,
+        project: Project,
+        labels: Vec<TaskLabel>,
+        new_label_name: String,
+        new_label_color: String,
+        repository: Option<String>,
+    ) -> Answer<Project> {
+        self.call(
+            "save_project_settings",
+            json!({
+                "project": project,
+                "labels": labels,
+                "new_label_name": new_label_name,
+                "new_label_color": new_label_color,
+                "repository": repository,
+            }),
+        )
+    }
+
+    /// The newest 50 commits of the project's repository. OpenBoard doesn't have this one.
+    pub fn recent_commits(&self, project_id: String) -> Answer<Vec<RecentCommit>> {
+        self.call("recent_commits", json!({ "project": project_id }))
     }
 
     // Lanes

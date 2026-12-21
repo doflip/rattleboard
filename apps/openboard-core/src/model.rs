@@ -282,6 +282,15 @@ pub struct GitCommit {
     pub timestamp: String,
 }
 
+/// A commit to choose from a list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentCommit {
+    pub commit_id: String,
+    pub commit_date: String,
+    /// The first line of its message.
+    pub title: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitDetails {
     pub id: String,

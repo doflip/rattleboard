@@ -51,6 +51,10 @@ to `rattleboard serve`. Differences from the original:
 - Names, the app id, and the folders for settings, cache and data, so both apps can be installed side by side.
 - An agent's change no longer erases a title you are typing, in the panel or in a lane's "New task" field.
 - Saving a field of a task keeps what an agent changed in its other fields meanwhile.
+- Git commits, which OpenBoard shows only on the Mac (`apps/gtk/src/commits.rs`). Project settings has the repository's
+  folder, and a task's panel has its commit: choose one of the newest 50 or enter any ID, read it, copy its ID, open it
+  on GitHub, or unlink it. Ctrl Alt O opens the selected task's commit and Ctrl Alt C copies its ID. The Mac's settings
+  "Open commits in" and "Show commit date" are left out, and so is the commit field in the New work item form.
 
 ## The GPUI experiment
 

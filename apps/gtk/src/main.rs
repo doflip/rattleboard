@@ -5,6 +5,7 @@
 //! `rattleboard` command with them and never opens a display.
 
 mod assets;
+mod commits;
 mod dialogs;
 mod icons;
 mod markdown;
@@ -593,6 +594,8 @@ fn build(application: &gtk::Application) {
             ("comma", true, false, false) => dialogs::settings(&a),
             ("e", true, true, false) => dialogs::export(&a, None),
             ("i", true, true, false) => dialogs::import(&a),
+            ("o", true, false, true) => commits::open_selected(&a),
+            ("c", true, false, true) => commits::copy_selected(&a),
             ("bracketright", true, false, false) => a.move_selected(1),
             ("bracketleft", true, false, false) => a.move_selected(-1),
             ("Return", true, false, false) => a.done_selected(),
