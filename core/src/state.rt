@@ -4,7 +4,7 @@
 use journal::{Rows, change};
 
 use crate::error::CoreError;
-use crate::git::{self, Commit, CommitDetails};
+use crate::git::{self, Commit, CommitDetails, RecentCommit};
 use crate::json::{Json, Value, json_record};
 use crate::model::{
     Cycle, ItemLink, Lane, LinkKind, Module, OutsideLink, Pin, PinKind, Project, TaskChange, TaskItem, TaskLabel,
@@ -415,6 +415,10 @@ impl State {
     /// The commit that `id`, all or the start of its hash, names in the project's repository.
     pub fn resolve_commit(&self, project_id: &str, id: &str) -> Result<Commit, CoreError> {
         git::resolve(&self.linked_repository(project_id)?, id.trim())
+    }
+
+    pub fn recent_commits(&self, project_id: &str) -> Result<Vec<RecentCommit>, CoreError> {
+        git::recent(&self.linked_repository(project_id)?)
     }
 
     pub fn commit_details(&self, project_id: &str, id: &str) -> Result<CommitDetails, CoreError> {

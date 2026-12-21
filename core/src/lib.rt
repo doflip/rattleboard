@@ -2,6 +2,7 @@
 // Rattleboard core: projects, work items, labels, modules, history, claims.
 // Port of vendor/openboard/core/src. See docs/PORTING.md for what lands where.
 
+pub mod app;
 pub mod clock;
 pub mod edit;
 pub mod error;

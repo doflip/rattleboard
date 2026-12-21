@@ -15,7 +15,7 @@ each change to a task is kept in its history.
 
 ## Command
 
-Every command but `help`, `version` and `mcp` prints JSON. Errors go to stderr with exit code 1 and say what to fix.
+Every command but `help`, `version`, `mcp` and `serve` prints JSON. Errors go to stderr with exit code 1 and say what to fix.
 
 ```
 rattleboard projects                                  projects, keys, lanes, labels, modules
@@ -76,6 +76,7 @@ rattleboard batch < CALLS                             many calls, one transactio
                                                       "$1.id" is the id in call 1's answer; the first failure
                                                       saves nothing (no delete, export, or import)
 rattleboard mcp                                       run as an MCP server on stdin and stdout
+rattleboard serve                                     the desktop app's server, not for agents
 rattleboard version
 ```
 

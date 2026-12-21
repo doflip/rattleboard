@@ -88,6 +88,29 @@ pub fn details(path: &str, id: &str) -> Result<CommitDetails, CoreError> {
     Ok(CommitDetails { id: commit.id, text, github_url })
 }
 
+/// A commit to choose from a list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentCommit {
+    pub id: String,
+    pub timestamp: String,
+    /// The first line of its message.
+    pub title: String,
+}
+
+/// The newest 50 commits on the branch that is checked out.
+pub fn recent(path: &str) -> Result<Vec<RecentCommit>, CoreError> {
+    let log = run(path, &["log", "--no-notes", "--max-count=50", "--format=%H %cI %s", "--"])?;
+    let mut commits = Vec::new();
+    for line in log.lines() {
+        let mut parts = line.splitn(3, ' ');
+        if let (Some(id), Some(timestamp)) = (parts.next(), parts.next()) {
+            let title = parts.next().unwrap_or("").to_string();
+            commits.push(RecentCommit { id: id.to_string(), timestamp: timestamp.to_string(), title });
+        }
+    }
+    Ok(commits)
+}
+
 fn github_commit_url(remote: &str, id: &str) -> Option<String> {
     let hosts = ["git@github.com:", "https://github.com/", "ssh://git@github.com/", "http://github.com/"];
     let path = hosts.iter().find_map(|host| remote.strip_prefix(*host))?;
@@ -137,6 +160,7 @@ mod tests {
         )
         .unwrap();
         let id = run(&path, &["rev-parse", "HEAD"]).unwrap();
+        assert!(recent(&path).unwrap().iter().any(|commit| commit.id == id && commit.title.as_str() == "Fixture"));
         let tree = run(&path, &["rev-parse", "HEAD^{tree}"]).unwrap();
         assert!(resolve(&path, &tree).is_err());
 

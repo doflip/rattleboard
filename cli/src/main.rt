@@ -13,6 +13,7 @@ use crate::command::{Command, parse_command};
 
 mod command;
 mod mcp;
+mod serve;
 
 const GUIDE: &str = include_str!("guide.txt");
 
@@ -59,6 +60,12 @@ fn run(args: &mut Vec<String>) -> Result<String, String> {
             let mut store = open(&store_path, is_default)?;
             store.set_actor("mcp");
             mcp::serve(&mut store)?;
+            return Ok(String::new());
+        }
+        Command::Serve => {
+            let mut store = open(&store_path, is_default)?;
+            store.set_actor(&variable("RATTLEBOARD_ACTOR").unwrap_or_else(|| "app".to_string()));
+            serve::serve(&mut store)?;
             return Ok(String::new());
         }
         Command::Batch => {
