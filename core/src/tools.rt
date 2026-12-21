@@ -1,5 +1,5 @@
-//! What agents use: a tool name and JSON arguments in, JSON out. The command line calls these, and the
-//! MCP server will. Port of the tools in OpenBoard's `agent.rs`.
+//! What agents use: a tool name and JSON arguments in, JSON out. The command line and the
+//! MCP server call these. Port of the tools in OpenBoard's `agent.rs`.
 //!
 //! Agents name things the way people see them: projects by key (`WEB`), tasks by id (`WEB-12`), lanes
 //! by name or status ("In Progress", "doing"), labels and modules by name.

@@ -12,6 +12,7 @@ use board::tools;
 use crate::command::{Command, parse_command};
 
 mod command;
+mod mcp;
 
 const GUIDE: &str = include_str!("guide.txt");
 
@@ -20,7 +21,7 @@ fn main() -> u8 {
         Ok(args) => run(&mut args.skip(1).collect()),
         Err(_) => Err("The arguments have to be UTF-8 text.".to_string()),
     };
-    match answer.and_then(|answer| print(&answer)) {
+    match answer.and_then(|answer| if answer.is_empty() { Ok(()) } else { print(&answer) }) {
         Ok(()) => 0,
         Err(message) => {
             let _ = writeln!(std::io::stderr(), "rattleboard: {message}");
@@ -40,7 +41,7 @@ fn print(answer: &str) -> Result<(), String> {
     }
 }
 
-/// Runs one command line and gives what it prints.
+/// Runs one command line and gives what is left to print.
 fn run(args: &mut Vec<String>) -> Result<String, String> {
     let store_path = match take_store_option(args)? {
         Some(path) => path,
@@ -53,6 +54,12 @@ fn run(args: &mut Vec<String>) -> Result<String, String> {
         Command::Tool(tool, options) => {
             let may_create = tool == "create_project" || tool == "import_data";
             tools::call(&mut open(&store_path, may_create)?, tool, &options)
+        }
+        Command::Mcp => {
+            let mut store = open(&store_path, false)?;
+            store.set_actor("mcp");
+            mcp::serve(&mut store)?;
+            return Ok(String::new());
         }
         Command::Batch => {
             let calls = read_calls()?;

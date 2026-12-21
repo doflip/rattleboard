@@ -1,0 +1,549 @@
+[
+  {
+    "description": "List the projects with their keys (WEB in WEB-12), task counts, lanes, labels, and modules.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "list_projects"
+  },
+  {
+    "description": "List a project's work items, optionally only one status or lane, label, module, agent, or agent session. Done items are left out unless include_done is true.",
+    "inputSchema": {
+      "properties": {
+        "agent": {
+          "description": "Only items this agent holds or held last, like claude",
+          "type": "string"
+        },
+        "archived": {
+          "description": "List the archived work items instead",
+          "type": "boolean"
+        },
+        "blocked": {
+          "description": "List only open items blocked by an unfinished item",
+          "type": "boolean"
+        },
+        "include_done": {
+          "type": "boolean"
+        },
+        "label": {
+          "type": "string"
+        },
+        "module": {
+          "type": "string"
+        },
+        "project": {
+          "description": "Project key, like WEB",
+          "type": "string"
+        },
+        "session": {
+          "description": "Only items in this agent session (agent_session works too)",
+          "enum": [
+            "working",
+            "blocked",
+            "idle"
+          ],
+          "type": "string"
+        },
+        "status": {
+          "description": "Lane name or status: backlog, todo, doing, done",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project"
+      ],
+      "type": "object"
+    },
+    "name": "list_tasks"
+  },
+  {
+    "description": "Return the top open work item in To Do, ordered by priority (urgent first), earliest due date, and board position. Pass project to limit to one project, or omit to pick across all projects.",
+    "inputSchema": {
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "module": {
+          "type": "string"
+        },
+        "project": {
+          "description": "Optional project key, like WEB",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "next_task"
+  },
+  {
+    "description": "Get one work item by id (WEB-12), with its notes and its change history.",
+    "inputSchema": {
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "get_task"
+  },
+  {
+    "description": "Search work items in every project. Every word must match the title, notes, id, labels, module, or project.",
+    "inputSchema": {
+      "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "query": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    },
+    "name": "search_tasks"
+  },
+  {
+    "description": "Create a work item. Lands in the first To Do lane unless status names another lane.",
+    "inputSchema": {
+      "properties": {
+        "due": {
+          "description": "YYYY-MM-DD",
+          "type": "string"
+        },
+        "labels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "module": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "priority": {
+          "enum": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "urgent"
+          ],
+          "type": "string"
+        },
+        "project": {
+          "description": "Project key, like WEB",
+          "type": "string"
+        },
+        "status": {
+          "description": "Lane name or status: backlog, todo, doing, done",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "top": {
+          "description": "Put it at the top of the lane",
+          "type": "boolean"
+        },
+        "type": {
+          "enum": [
+            "task",
+            "bug",
+            "feature",
+            "improvement"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "title"
+      ],
+      "type": "object"
+    },
+    "name": "create_task"
+  },
+  {
+    "description": "Create multiple work items in one project in a single call. Each entry accepts the same fields as create_task (title, notes, status, priority, type, due, labels, module, top).",
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "description": "Project key, like WEB",
+          "type": "string"
+        },
+        "tasks": {
+          "items": {
+            "properties": {
+              "due": {
+                "type": "string"
+              },
+              "labels": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "module": {
+                "type": "string"
+              },
+              "notes": {
+                "type": "string"
+              },
+              "priority": {
+                "enum": [
+                  "none",
+                  "low",
+                  "medium",
+                  "high",
+                  "urgent"
+                ],
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "top": {
+                "type": "boolean"
+              },
+              "type": {
+                "enum": [
+                  "task",
+                  "bug",
+                  "feature",
+                  "improvement"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "title"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "project",
+        "tasks"
+      ],
+      "type": "object"
+    },
+    "name": "create_tasks"
+  },
+  {
+    "description": "Create a label in a project (default color: blue). Returns the label if created.",
+    "inputSchema": {
+      "properties": {
+        "color": {
+          "description": "Palette color token (default: blue)",
+          "enum": [
+            "indigo",
+            "blue",
+            "teal",
+            "green",
+            "yellow",
+            "orange",
+            "red",
+            "pink",
+            "purple",
+            "gray"
+          ],
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "project": {
+          "description": "Project key, like WEB",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "name"
+      ],
+      "type": "object"
+    },
+    "name": "create_label"
+  },
+  {
+    "description": "Create a module in a project.",
+    "inputSchema": {
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "project": {
+          "description": "Project key, like WEB",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "name"
+      ],
+      "type": "object"
+    },
+    "name": "create_module"
+  },
+  {
+    "description": "Change a work item. Only the fields given change. due or module set to an empty string clears them. labels replaces all labels; add_labels and remove_labels change some. append_notes adds a paragraph to the notes.",
+    "inputSchema": {
+      "properties": {
+        "add_labels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "agent": {
+          "description": "Your agent name, with agent_session",
+          "type": "string"
+        },
+        "agent_session": {
+          "description": "For an item you hold: blocked when you're stuck, working when you go on. Needs agent",
+          "enum": [
+            "working",
+            "blocked"
+          ],
+          "type": "string"
+        },
+        "append_notes": {
+          "type": "string"
+        },
+        "claim": {
+          "description": "The claim key claim_task gave you, with agent_session: refused for another agent's claim or another session's",
+          "type": "string"
+        },
+        "due": {
+          "description": "YYYY-MM-DD, or empty to clear",
+          "type": "string"
+        },
+        "id": {
+          "description": "Task id, like WEB-12",
+          "type": "string"
+        },
+        "labels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "module": {
+          "description": "Module name, or empty to clear",
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "priority": {
+          "enum": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "urgent"
+          ],
+          "type": "string"
+        },
+        "remove_labels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "status": {
+          "description": "Lane name or status: backlog, todo, doing, done",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "task",
+            "bug",
+            "feature",
+            "improvement"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "update_task"
+  },
+  {
+    "description": "Claim a work item before working on it, so no other agent takes it: it moves to In Progress and holds your agent name. Refused while another agent holds it (working or blocked), unless force is true for a claim an agent left behind. Two sessions with the same name are kept apart: the answer's claim is a key for this session only. Keep it and pass it to release_task and to update_task with agent_session; passing it here again resumes your claim (back to working in In Progress), while a claim without it is refused like another agent's.",
+    "inputSchema": {
+      "properties": {
+        "agent": {
+          "description": "Your agent name, like claude or codex",
+          "type": "string"
+        },
+        "claim": {
+          "description": "Your claim key from an earlier claim_task, to resume it; leave out for a new claim",
+          "type": "string"
+        },
+        "force": {
+          "description": "Take it over from another agent",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Task id, like WEB-12",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "agent"
+      ],
+      "type": "object"
+    },
+    "name": "claim_task"
+  },
+  {
+    "description": "Hand a work item back without finishing it, so another agent can claim it. It stays in its lane. Moving an item to done releases it too.",
+    "inputSchema": {
+      "properties": {
+        "agent": {
+          "description": "Your agent name: refused if another agent holds the item",
+          "type": "string"
+        },
+        "claim": {
+          "description": "The claim key claim_task gave you: refused for another session's claim",
+          "type": "string"
+        },
+        "id": {
+          "description": "Task id, like WEB-12",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "agent",
+        "claim"
+      ],
+      "type": "object"
+    },
+    "name": "release_task"
+  },
+  {
+    "description": "Archive a work item: it leaves the board, lists, and search but is kept, with its history, until restored. Use this instead of deleting duplicates or dropped work.",
+    "inputSchema": {
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "archive_task"
+  },
+  {
+    "description": "Bring an archived work item back to the board, in the lane it left.",
+    "inputSchema": {
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "restore_task"
+  },
+  {
+    "description": "Link a work item to another item (blocks, relates) or to an evidence URL or file path (evidence).",
+    "inputSchema": {
+      "properties": {
+        "id": {
+          "description": "Source task id, like WEB-12",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "blocks",
+            "relates",
+            "evidence"
+          ],
+          "type": "string"
+        },
+        "target": {
+          "description": "Target task id (for blocks/relates) or URL/path (for evidence)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "target"
+      ],
+      "type": "object"
+    },
+    "name": "link_task"
+  },
+  {
+    "description": "Remove a link from a work item by its link id.",
+    "inputSchema": {
+      "properties": {
+        "id": {
+          "description": "Task id, like WEB-12",
+          "type": "string"
+        },
+        "link_id": {
+          "description": "Link id from get_task",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "link_id"
+      ],
+      "type": "object"
+    },
+    "name": "unlink_task"
+  },
+  {
+    "description": "History of a work item (WEB-12), newest first. `actor` keeps one actor's entries.",
+    "inputSchema": {
+      "properties": {
+        "actor": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "get_history"
+  }
+]

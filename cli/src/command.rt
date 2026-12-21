@@ -11,11 +11,13 @@ pub enum Command {
     Tool(&'static str, Value),
     /// Tool calls as JSON lines on stdin, run in one transaction.
     Batch,
+    /// The MCP server, on stdin and stdout.
+    Mcp,
 }
 
 /// OpenBoard commands that aren't ported.
-const MISSING: [&str; 13] = [
-    "mcp", "repository", "import-file", "restore-change", "connect", "connections", "connect-state", "disconnect",
+const MISSING: [&str; 12] = [
+    "repository", "import-file", "restore-change", "connect", "connections", "connect-state", "disconnect",
     "changes", "apply", "discard-changes", "connector-state", "connector",
 ];
 
@@ -143,6 +145,10 @@ pub fn parse_command(args: &[String]) -> Result<Command, CoreError> {
     let tool = match command.as_str() {
         "help" | "--help" | "-h" => return Ok(Command::Help),
         "version" | "--version" => return Ok(Command::Version),
+        "mcp" => {
+            words.exactly(0, "")?;
+            return Ok(Command::Mcp);
+        }
         "projects" => "list_projects",
         "tasks" => {
             words.need(1, "<PROJECT> [--status S] [--label L] [--module M] [--agent A] [--session S] [--all]")?;
@@ -344,7 +350,8 @@ mod tests {
         assert_eq!(parsed(&["show"]), "Usage: rattleboard show <ID>");
         assert_eq!(parsed(&["done", "WEB-1", "now"]), "Unexpected 'now'. Usage: rattleboard done <ID>");
         assert_eq!(parsed(&["export"]), "export_data {}");
-        assert_eq!(parsed(&["mcp"]), "Rattleboard doesn't have 'mcp' yet. Run `rattleboard help`.");
+        assert_eq!(parsed(&["mcp"]), "Mcp");
+        assert_eq!(parsed(&["changes"]), "Rattleboard doesn't have 'changes' yet. Run `rattleboard help`.");
     }
 
     #[test]
