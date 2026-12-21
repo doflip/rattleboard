@@ -8,7 +8,7 @@ No GUI: Rattle only targets Linux executables.
 | Path | Contents |
 |---|---|
 | `core/` | `board` crate: model, store, history, claims, search, agent tools |
-| `cli/` | `rattleboard` binary; the stdio MCP server (`rattleboard mcp`) comes next |
+| `cli/` | `rattleboard` binary; `rattleboard mcp` is the stdio MCP server |
 | `vendor/openboard/` | Reference implementation (Rust). Read-only. |
 | `vendor/rattle/` | Compiler, std library, skills. Read-only. |
 | `docs/PORTING.md` | What is ported, what is replaced, what is dropped |

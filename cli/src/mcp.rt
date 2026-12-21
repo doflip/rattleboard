@@ -1,0 +1,162 @@
+//! The MCP server: one JSON-RPC 2.0 message per line in, one per line out. Port of `handle_mcp` in
+//! OpenBoard's `agent.rs`. The tools it offers are in `tools.json`; `board::tools` runs them.
+
+use std::io::{BufRead, ErrorKind, Write};
+
+use board::json::Value;
+use board::store::Store;
+use board::tools;
+
+/// Deleting is left out on purpose: agents archive, which can be undone.
+const TOOLS: &str = include_str!("tools.json");
+
+/// Answers messages until stdin ends or nobody reads the answers.
+pub fn serve(store: &mut Store) -> Result<(), String> {
+    let offered = offered_tools()?;
+    let mut stdout = std::io::stdout();
+    for line in std::io::stdin().lock().lines() {
+        let line = line.map_err(|error| format!("Couldn't read a message from stdin: {error}."))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let answer = match Value::parse(&line) {
+            Ok(message) => handle(store, &offered, &message),
+            Err(problem) => Some(failure(Value::Null, -32700, &format!("Parse error: {problem}"))),
+        };
+        if let Some(answer) = answer {
+            let text = answer.compact();
+            match writeln!(stdout, "{text}").and_then(|_| stdout.flush()) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::BrokenPipe => return Ok(()),
+                Err(error) => return Err(format!("Couldn't write an answer: {error}.")),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn offered_tools() -> Result<Vec<Value>, String> {
+    match Value::parse(TOOLS)? {
+        Value::Array(tools) => Ok(tools),
+        _ => Err("tools.json is not a list.".to_string()),
+    }
+}
+
+/// Answers one message. Notifications get no answer.
+fn handle(store: &mut Store, offered: &[Value], message: &Value) -> Option<Value> {
+    let id = message.get("id").cloned();
+    let method = message.get("method").and_then(|method| method.as_text()).unwrap_or("");
+    let nothing = Value::Null;
+    let params = message.get("params").unwrap_or(&nothing);
+    let result = match method {
+        "initialize" => initialize(store, params),
+        "ping" => object(Vec::new()),
+        "tools/list" => object(vec![("tools", Value::Array(offered.to_vec()))]),
+        "tools/call" => {
+            // Tool errors are answers the agent can read and fix, not protocol errors.
+            let (answer, is_error) = match call(store, offered, params) {
+                Ok(answer) => (answer, false),
+                Err(message) => (message, true),
+            };
+            let content = object(vec![("text", Value::Text(answer)), ("type", text("text"))]);
+            object(vec![("content", Value::Array(vec![content])), ("isError", Value::Bool(is_error))])
+        }
+        _ => return Some(failure(id?, -32601, &format!("Method not found: {method}"))),
+    };
+    Some(object(vec![("id", id?), ("jsonrpc", text("2.0")), ("result", result)]))
+}
+
+fn initialize(store: &mut Store, params: &Value) -> Value {
+    let client = params.get("clientInfo").and_then(|info| info.get("name")).and_then(|name| name.as_text());
+    let client = client.unwrap_or("").trim();
+    store.set_actor(if client.is_empty() { "mcp" } else { client });
+    let version = params.get("protocolVersion").and_then(|version| version.as_text()).unwrap_or("2025-06-18");
+    object(vec![
+        ("capabilities", object(vec![("tools", object(Vec::new()))])),
+        ("instructions", text(crate::GUIDE.trim_end())),
+        ("protocolVersion", text(version)),
+        ("serverInfo", object(vec![("name", text("rattleboard")), ("version", text(board::version()))])),
+    ])
+}
+
+fn call(store: &mut Store, offered: &[Value], params: &Value) -> Result<String, String> {
+    let name = params.get("name").and_then(|name| name.as_text()).unwrap_or("");
+    let is_named = |tool: &&Value| tool.get("name").and_then(|own| own.as_text()) == Some(name);
+    let tool = offered.iter().find(is_named).ok_or_else(|| format!("Unknown tool '{name}'."))?;
+    let no_args = object(Vec::new());
+    let args = params.get("arguments").unwrap_or(&no_args);
+    if let Some(Value::Array(required)) = tool.get("inputSchema").and_then(|schema| schema.get("required")) {
+        for key in required.iter().filter_map(|key| key.as_text()) {
+            let missing = match args.get(key) {
+                None | Some(Value::Null) => true,
+                Some(value) => value.as_text() == Some(""),
+            };
+            if missing {
+                return Err(format!("'{key}' is required."));
+            }
+        }
+    }
+    tools::call(store, name, args).map(|answer| answer.pretty()).map_err(|error| error.to_string())
+}
+
+fn failure(id: Value, code: i64, message: &str) -> Value {
+    let error = object(vec![("code", Value::Int(code)), ("message", text(message))]);
+    object(vec![("error", error), ("id", id), ("jsonrpc", text("2.0"))])
+}
+
+fn text(value: &str) -> Value {
+    Value::Text(value.to_string())
+}
+
+fn object(fields: Vec<(&str, Value)>) -> Value {
+    Value::Object(fields.into_iter().map(|(name, value)| (name.to_string(), value)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use board::store::IN_MEMORY;
+
+    fn send(store: &mut Store, message: &str) -> Option<String> {
+        let message = Value::parse(message).unwrap();
+        handle(store, &offered_tools().unwrap(), &message).map(|answer| answer.compact())
+    }
+
+    #[test]
+    fn every_offered_tool_exists() {
+        let mut store = Store::open(IN_MEMORY).unwrap();
+        let tools = offered_tools().unwrap();
+        assert_eq!(tools.len(), 17);
+        for tool in &tools {
+            let name = tool.get("name").unwrap().as_text().unwrap();
+            assert!(tool.get("description").is_some() && tool.get("inputSchema").is_some());
+            if let Err(error) = tools::call(&mut store, name, &object(Vec::new())) {
+                assert!(error.to_string().contains("is required"), "{name}: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn answers_messages() {
+        let mut store = Store::open(IN_MEMORY).unwrap();
+        store.write(|tx| tx.create_project("Website", "WEB")).unwrap();
+        let hello = r#"{"jsonrpc":"2.0","id":"a","method":"initialize","params":{"clientInfo":{"name":" codex "}}}"#;
+        assert!(send(&mut store, hello).unwrap().contains(r#""id":"a""#));
+        assert_eq!(send(&mut store, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#), None);
+        assert_eq!(
+            send(&mut store, r#"{"id":2,"method":"ping"}"#).unwrap(),
+            r#"{"id":2,"jsonrpc":"2.0","result":{}}"#
+        );
+        assert!(send(&mut store, r#"{"id":3,"method":"nope"}"#).unwrap().contains("-32601"));
+        let add = r#"{"id":4,"method":"tools/call","params":{"name":"create_task","arguments":{"project":"WEB","title":"One"}}}"#;
+        assert!(send(&mut store, add).unwrap().contains(r#""isError":false"#));
+        let done = r#"{"id":5,"method":"tools/call","params":{"name":"update_task","arguments":{"id":"WEB-1","status":"done"}}}"#;
+        send(&mut store, done).unwrap();
+        let state = store.read().unwrap();
+        assert!(state.history.values().all(|entry| entry.change.actor.as_str() == "codex"));
+        let gone = r#"{"id":6,"method":"tools/call","params":{"name":"delete_task","arguments":{"id":"WEB-1"}}}"#;
+        assert!(send(&mut store, gone).unwrap().contains("Unknown tool 'delete_task'."));
+        let bare = r#"{"id":7,"method":"tools/call","params":{"name":"release_task","arguments":{"id":"WEB-1"}}}"#;
+        assert!(send(&mut store, bare).unwrap().contains("'agent' is required."));
+    }
+}

@@ -15,7 +15,7 @@ each change to a task is kept in its history.
 
 ## Command
 
-Every command but `help` and `version` prints JSON. Errors go to stderr with exit code 1 and say what to fix.
+Every command but `help`, `version` and `mcp` prints JSON. Errors go to stderr with exit code 1 and say what to fix.
 
 ```
 rattleboard projects                                  projects, keys, lanes, labels, modules
@@ -66,6 +66,7 @@ rattleboard batch < CALLS                             many calls, one transactio
                                                       {"tool": "update_task", "args": {"id": "WEB-12", …}};
                                                       "$1.id" is the id in call 1's answer; the first failure
                                                       saves nothing (no delete, export, or import)
+rattleboard mcp                                       run as an MCP server on stdin and stdout
 rattleboard version
 ```
 
@@ -73,9 +74,16 @@ rattleboard version
 change some. `--append-notes` adds a paragraph to the notes; prefer it to rewriting `--notes`.
 Each change records an actor in the history: set `RATTLEBOARD_ACTOR` (defaults to `cli`).
 
+## MCP
+
+Add it to Claude Code with `claude mcp add rattleboard -- rattleboard mcp`. Tools: `list_projects`, `list_tasks`, `next_task`, `get_task`, `search_tasks`, `create_task`, `create_tasks`, `create_label`, `create_module`, `update_task`, `claim_task`, `release_task`, `archive_task`, `restore_task`, `link_task`, `unlink_task`, `get_history`.
+They take the same fields as the command, in snake_case (`append_notes`, `add_labels`, `include_done`,
+`agent_session`). There is no delete tool: archive instead. Export, import, and creating or editing projects
+and lanes are on the command only. The history records the client's name as the actor.
+
 ## Claiming work
 
-When more than one agent works on a board, claim a task before you start. The answer has a `claim` key,
+When more than one agent works on a board, claim a task (`claim_task`) before you start. The answer has a `claim` key,
 given only to you: keep it for as long as you hold the task. If another agent or session holds the
 task, the claim is refused: pick another one. Set `--agent-session blocked` when you're stuck and keep
 the task. Moving it to `done` ends the claim; `release` hands it back unfinished. `--force` takes over a
