@@ -121,6 +121,7 @@ fn edit(tx: &mut Tx<'_>, name: &str, args: &Fields<'_>) -> Result<Value, CoreErr
     Ok(match name {
         "create_project_from" => create_project(tx, args)?.write(),
         "update_project" => tx.update_project(args.get::<Project>("project")?)?.write(),
+        "save_project_settings" => save_project_settings(tx, args)?.write(),
         "move_project" => rows(tx.move_project(&args.text("id")?, args.count("index")?)?),
         "set_project_archived" => tx.set_project_archived(&args.text("id")?, args.get::<bool>("archived")?)?.write(),
         "delete_project" => done(tx.delete_project(&args.text("id")?)?),
@@ -236,6 +237,25 @@ fn create_project(tx: &mut Tx<'_>, args: &Fields<'_>) -> Result<Project, CoreErr
     })
 }
 
+/// The Project Settings form in one go: when any part of it is refused, nothing is saved.
+fn save_project_settings(tx: &mut Tx<'_>, args: &Fields<'_>) -> Result<Project, CoreError> {
+    let project = args.get::<Project>("project")?;
+    let path = args.get::<Option<String>>("repository")?.unwrap_or_default();
+    tx.set_project_repository(&project.id, &path)?;
+    let saved = tx.update_project(project)?;
+    for label in args.get::<Vec<TaskLabel>>("labels")? {
+        if tx.state.label(&label.id)?.project_id != saved.id {
+            return Err(invalid("A label can only be saved with its own project.".to_string()));
+        }
+        tx.update_label(&label.id, &label.name, &label.color)?;
+    }
+    let label = args.text("new_label_name")?;
+    if !label.trim().is_empty() {
+        tx.create_label(&saved.id, &label, &args.text("new_label_color")?)?;
+    }
+    Ok(saved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,6 +281,25 @@ mod tests {
         assert!(shown.contains(r#""icon":"star","color":"indigo""#), "{shown}");
         assert!(run(&mut store, "create_project_from", &NEW.replace("#ff00aa", "red")).is_err());
         assert_eq!(store.read().unwrap().projects.len(), 1);
+    }
+
+    #[test]
+    fn project_settings_are_saved_together_or_not_at_all() {
+        let mut store = Store::open(IN_MEMORY).unwrap();
+        let project = run(&mut store, "create_project_from", NEW).unwrap().compact();
+        let renamed = project.replace(r#""name":"Web""#, r#""name":"Site""#);
+        let form = |path: &str| {
+            format!(
+                r#"{{"project":{renamed},"labels":[],"new_label_name":"new","new_label_color":"red","repository":{path}}}"#
+            )
+        };
+        assert!(run(&mut store, "save_project_settings", &form(r#""/nonexistent""#)).is_err());
+        let all = r#"{"include_archived":true}"#;
+        assert!(run(&mut store, "projects", all).unwrap().compact().contains(r#""name":"Web""#));
+        assert!(store.read().unwrap().labels.is_empty());
+        run(&mut store, "save_project_settings", &form("null")).unwrap();
+        assert!(run(&mut store, "projects", all).unwrap().compact().contains(r#""name":"Site""#));
+        assert_eq!(store.read().unwrap().labels.len(), 1);
     }
 
     #[test]

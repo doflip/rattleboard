@@ -293,6 +293,16 @@ macro_rules! side {
                             let id = d.pick(&links).map(|link| link.id).unwrap_or("no link".into());
                             ("delete_item_link", show(s.delete_item_link(id)))
                         }
+                        44 if d.roll(3) == 0 && project.is_some() => {
+                            let mut project = project.unwrap();
+                            project.name = text.clone();
+                            project.key = d.pick(&[project.key.clone(), "NEW".into()]).unwrap();
+                            let mut labels = s.labels(d.pick(&[pid.clone(), project.id.clone()]).unwrap()).unwrap();
+                            labels.iter_mut().for_each(|label| label.color = color.clone());
+                            let label = d.pick(&["".to_string(), text]).unwrap();
+                            let path = d.pick(&[None, Some(repository.to_string()), Some("/nowhere".into())]).unwrap();
+                            ("save_project_settings", show(s.save_project_settings(project, labels, label, color, path)))
+                        }
                         44 => {
                             let path = d.pick(&[None, Some(repository.to_string()), Some("/nowhere".into())]).unwrap();
                             let linked = show(s.set_project_repository(pid.clone(), path));

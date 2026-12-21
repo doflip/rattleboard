@@ -22,7 +22,7 @@ type Run = Rc<dyn Fn()>;
 type Command = (&'static str, &'static str, fn(&A));
 
 /// A modal window on the page colors; Escape closes it.
-fn modal(app: &A, title: &str, width: i32) -> (gtk::Window, gtk::Box) {
+pub fn modal(app: &A, title: &str, width: i32) -> (gtk::Window, gtk::Box) {
     let window = gtk::Window::builder()
         .transient_for(&app.win)
         .modal(true)
@@ -63,7 +63,7 @@ fn field(title: &str, value: &impl IsA<gtk::Widget>) -> gtk::Box {
 }
 
 /// Cancel and the main button, right-aligned.
-fn buttons(window: &gtk::Window, action: &str, f: impl Fn() + 'static) -> gtk::Box {
+pub fn buttons(window: &gtk::Window, action: &str, f: impl Fn() + 'static) -> gtk::Box {
     let row = ui::hbox(8);
     row.set_margin_top(6);
     row.append(&ui::spacer());
@@ -308,6 +308,28 @@ pub fn edit_project(app: &A, project: Option<Project>) {
     looks.append(&ui::spacer());
     body.append(&field("Look", &looks));
 
+    // Commits are looked up in this folder. A new project gets one once it exists.
+    let linked = app.store.project_repository(draft.borrow().id.clone()).ok().flatten().unwrap_or_default();
+    let repository = gtk::Entry::new();
+    repository.set_text(&linked);
+    repository.set_placeholder_text(Some("Folder of a local Git repository"));
+    repository.set_hexpand(true);
+    if !is_new {
+        let row = ui::hbox(8);
+        row.append(&repository);
+        let (weak, shown) = (window.downgrade(), repository.clone());
+        row.append(&ui::text_button("Choose…", "pill", move || {
+            let shown = shown.clone();
+            let dialog = gtk::FileDialog::builder().title("Choose the Git repository").build();
+            dialog.select_folder(weak.upgrade().as_ref(), gio::Cancellable::NONE, move |folder| {
+                if let Some(path) = folder.ok().and_then(|f| f.path()) {
+                    shown.set_text(&path.to_string_lossy());
+                }
+            });
+        }));
+        body.append(&field("Repository", &row));
+    }
+
     // The window shows the draft's theme while the form is open, saved or not.
     let a = app.clone();
     window.connect_close_request(move |_| {
@@ -332,7 +354,14 @@ pub fn edit_project(app: &A, project: Option<Project>) {
                 theme_grain: draft.theme_grain,
             })
         } else {
-            a.store.update_project(draft)
+            let path = repository.text().trim().to_string();
+            if path == linked {
+                // Not checked again: its folder may be away, and the name can still change.
+                a.store.update_project(draft)
+            } else {
+                let path = (!path.is_empty()).then_some(path);
+                a.store.save_project_settings(draft, Vec::new(), String::new(), String::new(), path)
+            }
         };
         if let Some(saved) = a.act(saved) {
             a.open_project(&saved.id);

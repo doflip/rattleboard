@@ -8,8 +8,8 @@ mod store;
 
 pub use model::{
     AgentSession, CommitDetails, GitCommit, ImportMode, ImportSummary, ItemLink, Lane, LinkKind,
-    Module, NewProject, Pin, PinKind, Priority, Project, SearchResults, TaskChange, TaskItem,
-    TaskKind, TaskLabel, TaskStatus, ThemeMode,
+    Module, NewProject, Pin, PinKind, Priority, Project, RecentCommit, SearchResults, TaskChange,
+    TaskItem, TaskKind, TaskLabel, TaskStatus, ThemeMode,
 };
 pub use store::ProjectStore;
 

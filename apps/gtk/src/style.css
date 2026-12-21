@@ -14,6 +14,7 @@ popover > contents, popover > arrow { background-color: @card_bg; color: @page_f
 .ob-section { font-size: 11px; font-weight: 600; opacity: 0.6; padding: 12px 10px 4px 10px; }
 .ob-dim { opacity: 0.6; }
 .ob-small { font-size: 11px; }
+.ob-mono { font-family: monospace; }
 
 .ob-page { background: linear-gradient(135deg, @page_a, @page_bg, @page_c); color: @page_fg; border-radius: 12px; margin: 8px 8px 8px 0; }
 .ob-page.ob-full { margin-left: 8px; }
@@ -61,6 +62,7 @@ entry.ob-plain, textview.ob-plain, textview.ob-plain > text {
   background: none; border: none; box-shadow: none; outline: none; color: inherit; min-height: 0; padding: 2px 0;
 }
 entry.ob-plain:focus-within { background: alpha(currentColor, 0.07); border-radius: 6px; }
+list.ob-plain { background: none; color: inherit; }
 textview.ob-notes { padding: 6px; border-radius: 8px; background: alpha(currentColor, 0.05); }
 progressbar > trough, progressbar > trough > progress { min-height: 5px; border-radius: 3px; }
 progressbar > trough > progress { background: @accent; }
