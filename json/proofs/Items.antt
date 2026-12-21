@@ -1,0 +1,140 @@
+-- Arrays and objects: what follows an item, and the lists that a value's own list types stand for.
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.json.crate.proofs.Texts use line-space, skip-spaces, skip-to
+from Rattle.json.crate.proofs.Values use is-any, look, starts
+from Rattle.json.specs.Loops use FieldNext, ItemNext
+from Rattle.json.specs.Reading use AllFit, FieldsFit, Fits, IsSpace, Stops, skip_space
+from Rattle.json.specs.Written use colon, deeper, escaped, fields_from, items_from, line, quoted, written
+from Rattle.json.types use
+    Value, Value-list, Value-list-back, Value-list-cons, Value-list-nil, Value-list-view, Value-Object-pair,
+    Value-Object-pair-list, Value-Object-pair-list-back, Value-Object-pair-list-cons, Value-Object-pair-list-nil,
+    Value-Object-pair-list-view, Value-Object-pair-make
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, refl, true, ℕ, ⊤, ◌++◌, ◌+◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌⊎◌
+from std.List use append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub items-back : (items : Value-list) → Value-list-back (Value-list-view items) ≡ items
+items-back Value-list-nil = refl
+items-back (Value-list-cons item rest) = ap (Value-list-cons item) (items-back rest)
+
+pub fields-back : (fields : Value-Object-pair-list)
+    → Value-Object-pair-list-back (Value-Object-pair-list-view fields) ≡ fields
+fields-back Value-Object-pair-list-nil = refl
+fields-back (Value-Object-pair-list-cons (Value-Object-pair-make name value) rest) =
+    ap (Value-Object-pair-list-cons (Value-Object-pair-make name value)) (fields-back rest)
+
+pub items-pushed : (room : ℕ) (items : List Value) (item : Value) → AllFit room (Value-list-back items)
+    → Fits room item → AllFit room (Value-list-back (items ++ [ item ]))
+items-pushed _ [] _ _ fits = (fits, tt)
+items-pushed room (_ ∷ rest) item (first, others) fits = (first, items-pushed room rest item others fits)
+
+pub fields-pushed : (room : ℕ) (fields : List (List ℕ × Value)) (name : List ℕ) (value : Value)
+    → FieldsFit room (Value-Object-pair-list-back fields) → IsUtf8 name → Fits room value
+    → FieldsFit room (Value-Object-pair-list-back (fields ++ [ (name, value) ]))
+fields-pushed _ [] _ _ _ valid fits = ((valid, fits), tt)
+fields-pushed room (_ ∷ rest) name value (first, others) valid fits =
+    (first, fields-pushed room rest name value others valid fits)
+
+-- ---- The start
+
+-- An array that has an item doesn't start with `]`.
+pub first-items : (layout : Option ℕ) (room : ℕ) (all : Value-list) (tail text skipped : List ℕ)
+    → AllFit room all → text ≡ items_from layout true all ++ tail → skipped ≡ skip_space text
+    → ((all ≡ Value-list-nil) × (skipped ≡ 93 ∷ tail))
+      ⊎ (((rest : List ℕ) → skipped ≢ 93 ∷ rest) × ItemNext layout room [] text all tail)
+first-items layout room Value-list-nil tail text skipped _ text-is skipped-is =
+    inl (refl, skipped-is ∙ ap skip_space text-is)
+first-items layout room (Value-list-cons item left) tail text skipped (fits, others) text-is skipped-is =
+  let split : text ≡ line (deeper layout) ++ written (deeper layout) item ++ (items_from layout false left ++ tail)
+        = text-is ∙ simp append_assoc in
+  let seen = look (deeper layout) room (line (deeper layout)) item (items_from layout false left ++ tail) text skipped
+        fits (line-space (deeper layout)) split skipped-is in
+  inr ((λ rest is. is-any item 93 (seen.1 93 rest is) omega omega omega refl omega omega omega),
+    (line (deeper layout), item, left, line-space (deeper layout), fits, others, refl, split ∙ simp append_assoc))
+
+field-text : (layout : Option ℕ) (first : Bool) (name : List ℕ) (value : Value) (left : Value-Object-pair-list)
+    (tail : List ℕ)
+    → fields_from layout first (Value-Object-pair-list-cons (Value-Object-pair-make name value) left) ++ tail
+      ≡ cond first [] [ 44 ] ++ (line (deeper layout) ++ quoted name ++ colon layout ++ written (deeper layout) value
+          ++ fields_from layout false left ++ tail)
+field-text layout first name value left tail = simp append_assoc
+
+pub first-fields : (layout : Option ℕ) (room : ℕ) (all : Value-Object-pair-list) (tail text skipped : List ℕ)
+    → FieldsFit room all → text ≡ fields_from layout true all ++ tail → skipped ≡ skip_space text
+    → ((all ≡ Value-Object-pair-list-nil) × (skipped ≡ 125 ∷ tail))
+      ⊎ (((rest : List ℕ) → skipped ≢ 125 ∷ rest) × FieldNext layout room [] text all tail)
+first-fields layout room Value-Object-pair-list-nil tail text skipped _ text-is skipped-is =
+    inl (refl, skipped-is ∙ ap skip_space text-is)
+first-fields layout room (Value-Object-pair-list-cons (Value-Object-pair-make name value) left) tail text skipped
+    ((valid, fits), others) text-is skipped-is =
+  let split = text-is ∙ field-text layout true name value left tail in
+  let quote = skipped-is ∙ skip-to (line (deeper layout)) 34 _ text (line-space (deeper layout)) refl
+        (split ∙ from-quote (line (deeper layout)) (escaped name ++ [ 34 ]) (colon layout)
+          (written (deeper layout) value) (fields_from layout false left) tail) in
+  inr ((λ rest is. cc only (is, quote)),
+    (line (deeper layout), name, value, left, line-space (deeper layout), valid, fits, others, refl, split))
+  where
+    from-quote : (space name colon value left tail : List ℕ)
+        → space ++ 34 ∷ name ++ colon ++ value ++ left ++ tail ≡ space ++ 34 ∷ (name ++ colon ++ value ++ left ++ tail)
+    from-quote space name colon value left tail = simp append_assoc
+
+-- ---- After an item
+
+pub items-stop : (layout : Option ℕ) (left : Value-list) (tail : List ℕ) → Stops (items_from layout false left ++ tail)
+items-stop None Value-list-nil _ = (refl, refl, refl)
+items-stop (Some _) Value-list-nil _ = (refl, refl, refl)
+items-stop _ (Value-list-cons _ _) _ = (refl, refl, refl)
+
+pub fields-stop : (layout : Option ℕ) (left : Value-Object-pair-list) (tail : List ℕ)
+    → Stops (fields_from layout false left ++ tail)
+fields-stop None Value-Object-pair-list-nil _ = (refl, refl, refl)
+fields-stop (Some _) Value-Object-pair-list-nil _ = (refl, refl, refl)
+fields-stop _ (Value-Object-pair-list-cons _ _) _ = (refl, refl, refl)
+
+pub after-item : (layout : Option ℕ) (room : ℕ) (done : List Value) (item : Value) (left all : Value-list)
+    (tail rest skipped : List ℕ)
+    → AllFit room left → Value-list-view all ≡ done ++ item ∷ Value-list-view left
+    → rest ≡ items_from layout false left ++ tail → skipped ≡ skip_space rest
+    → ((Value-list-view all ≡ done ++ [ item ]) × (skipped ≡ 93 ∷ tail))
+      ⊎ ((next : List ℕ) × (skipped ≡ 44 ∷ next) × ItemNext layout room (done ++ [ item ]) next all tail)
+after-item layout room done item Value-list-nil all tail rest skipped _ all-is rest-is skipped-is =
+    inl (all-is, skipped-is ∙ skip-to (line layout) 93 tail rest (line-space layout) refl (rest-is ∙ append_assoc (line layout) [ 93 ] tail))
+after-item layout room done item (Value-list-cons second left) all tail rest skipped (fits, others) all-is rest-is
+    skipped-is =
+  let split : rest ≡ 44 ∷ (line (deeper layout) ++ written (deeper layout) second ++ items_from layout false left ++ tail)
+        = rest-is ∙ simp append_assoc in
+  inr (_, skipped-is ∙ ap skip_space split,
+    (line (deeper layout), second, left, line-space (deeper layout), fits, others,
+      all-is ∙ sym (append_assoc done [ item ] (second ∷ Value-list-view left)), refl))
+
+pub after-field : (layout : Option ℕ) (room : ℕ) (done : List (List ℕ × Value)) (field : List ℕ × Value)
+    (left all : Value-Object-pair-list) (tail rest skipped : List ℕ)
+    → FieldsFit room left → Value-Object-pair-list-view all ≡ done ++ field ∷ Value-Object-pair-list-view left
+    → rest ≡ fields_from layout false left ++ tail → skipped ≡ skip_space rest
+    → ((Value-Object-pair-list-view all ≡ done ++ [ field ]) × (skipped ≡ 125 ∷ tail))
+      ⊎ ((next : List ℕ) × (skipped ≡ 44 ∷ next) × FieldNext layout room (done ++ [ field ]) next all tail)
+after-field layout room done field Value-Object-pair-list-nil all tail rest skipped _ all-is rest-is skipped-is =
+    inl (all-is, skipped-is ∙ skip-to (line layout) 125 tail rest (line-space layout) refl (rest-is ∙ append_assoc (line layout) [ 125 ] tail))
+after-field layout room done field (Value-Object-pair-list-cons (Value-Object-pair-make name value) left) all tail rest
+    skipped ((valid, fits), others) all-is rest-is skipped-is =
+  let split = rest-is ∙ field-text layout false name value left tail in
+  inr (_, skipped-is ∙ ap skip_space split,
+    (line (deeper layout), name, value, left, line-space (deeper layout), valid, fits, others,
+      all-is ∙ sym (append_assoc done [ field ] ((name, value) ∷ Value-Object-pair-list-view left)), refl))
+
+-- What is between a field's name and its value.
+abbrev pub gap : Option ℕ → List ℕ
+gap None = []
+gap (Some _) = [ 32 ]
+
+pub gap-space : (layout : Option ℕ) → IsSpace (gap layout)
+gap-space None = tt
+gap-space (Some _) = (refl, tt)
+
+pub at-colon : (layout : Option ℕ) (rest space name value left tail : List ℕ)
+    → rest ≡ space ++ name ++ colon layout ++ value ++ left ++ tail
+    → rest ≡ space ++ name ++ 58 ∷ (gap layout ++ value ++ (left ++ tail))
+at-colon None rest space name value left tail is = is ∙ simp append_assoc
+at-colon (Some _) rest space name value left tail is = is ∙ simp append_assoc

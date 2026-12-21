@@ -1,0 +1,26 @@
+//! What the contracts of reading and writing mean together. Nothing calls these: they are here for
+//! what they promise.
+
+use crate::Value;
+
+/// A value that is written, on one line or on many, reads back as itself.
+pub fn written_then_read(value: &Value, on_one_line: bool) -> Result<Value, String>
+    requires { specs.Fits types.MAX_NESTING value.now }
+    ensures { result ≡ Ok value.now }
+{
+    let text = if on_one_line { value.compact() } else { value.pretty() };
+    Value::parse(text.as_str())
+}
+
+/// Whatever a text was read as, writing it and reading that gives the same value.
+pub fn read_written_read(text: &str, on_one_line: bool) -> Option<(Value, Result<Value, String>)>
+    ensures { (first again : _) → result ≡ Some (first, again) → again ≡ Ok first }
+{
+    match Value::parse(text) {
+        Ok(first) => {
+            let again = written_then_read(&first, on_one_line);
+            Some((first, again))
+        }
+        Err(_) => None,
+    }
+}

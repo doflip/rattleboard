@@ -1,0 +1,76 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.json.crate.given use
+    reader-array-given, reader-object-given, reader-scan-given, reader-skip_space-given, reader-string-given,
+    reader-word-given, writer-new_line-given, writer-write_fields-given, writer-write_items-given,
+    writer-write_string-given
+use Rattle.json.specs as specs
+from Rattle.json.specs.Loops use FieldNext, ItemNext, StringNext
+from Rattle.json.specs.Written use indent
+use Rattle.json.types as types
+from RattleGenerated.Prelude use List, [], drop, length, true, ℕ, ◌++◌, ◌∷◌, ◌≡◌, ◌≤◌
+
+abbrev pub reader-skip_space {𝓁} : reader-skip_space-given {𝓁, _}
+reader-skip_space = record {
+  loop-rest = λ now. specs.skip_space now.rest.now ≡ specs.skip_space now.args.text.now;
+}
+
+abbrev pub reader-word {𝓁} : reader-word-given {𝓁, _}
+reader-word = record {
+  loop-byte = λ now. (tail : List ℕ) → now.args.text.now ≡ now.args.word.now ++ tail
+      → now.rest.now ≡ now.byte-iterator ++ tail;
+}
+
+abbrev pub reader-array {𝓁} : reader-array-given {𝓁, _}
+reader-array = record {
+  items = λ now. specs.AllFit now.args.room (types.Value-list-back now.items)
+      × ((layout : _) (written : _) (tail : _) → specs.AllFit now.args.room written
+        → now.args.text.now ≡ specs.items_from layout true written ++ tail
+        → ItemNext layout now.args.room now.items now.rest.now written tail);
+}
+
+abbrev pub reader-object {𝓁} : reader-object-given {𝓁, _}
+reader-object = record {
+  fields = λ now. specs.FieldsFit now.args.room (types.Value-Object-pair-list-back now.fields)
+      × ((layout : _) (written : _) (tail : _) → specs.FieldsFit now.args.room written
+        → now.args.text.now ≡ specs.fields_from layout true written ++ tail
+        → FieldNext layout now.args.room now.fields now.rest.now written tail);
+}
+
+abbrev pub reader-scan {𝓁} : reader-scan-given {𝓁, _}
+reader-scan = record {
+  loop-len = λ now. (now.len ≤ length now.args.text.now)
+      × (specs.run now.stage (drop now.len now.args.text.now) ≡ specs.run types.Start now.args.text.now);
+}
+
+abbrev pub reader-string {𝓁} : reader-string-given {𝓁, _}
+reader-string = record {
+  bytes = λ now. (content tail : List ℕ) → now.args.text.now ≡ specs.escaped content ++ 34 ∷ tail
+      → StringNext now.bytes now.rest.now content tail;
+}
+
+abbrev pub writer-write_items {𝓁} : writer-write_items-given {𝓁, _}
+writer-write_items = record {
+  loop-item = λ now. now.out.old ++ specs.items_from now.args.indent now.first (types.Value-list-back now.item-iterator)
+      ≡ now.args.out.old ++ 91 ∷ specs.items_from now.args.indent true (types.Value-list-back now.args.items.now);
+}
+
+abbrev pub writer-write_fields {𝓁} : writer-write_fields-given {𝓁, _}
+writer-write_fields = record {
+  loop-field = λ now.
+      now.out.old ++ specs.fields_from now.args.indent now.first (types.Value-Object-pair-list-back now.field-iterator)
+      ≡ now.args.out.old
+        ++ 123 ∷ specs.fields_from now.args.indent true (types.Value-Object-pair-list-back now.args.fields.now);
+}
+
+abbrev pub writer-new_line {𝓁} : writer-new_line-given {𝓁, _}
+writer-new_line = record {
+  loop-left = λ now. now.out.old ++ indent now.left ≡ now.args.out.old ++ specs.line now.args.indent;
+}
+
+abbrev pub writer-write_string {𝓁} : writer-write_string-given {𝓁, _}
+writer-write_string = record {
+  loop-c = λ now. now.out.old ++ specs.escaped now.c-iterator ++ [ 34 ] ≡ now.args.out.old ++ specs.quoted now.args.text.now;
+}

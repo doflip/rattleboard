@@ -1,0 +1,12 @@
+-- `Written` says what text a value has. `Reading` has what the reader promises.
+pub mod Written
+pub mod Reading
+pub mod Loops
+
+pub use Rattle.core.specs.Numbers.Decimal as decimal
+pub use Rattle.core.specs.Text.Utf8 as utf8
+pub from Rattle.json.specs.Written use
+    deeper, escape, escaped, fields_from, hex, items_from, line, quoted, written
+pub from Rattle.json.specs.Reading use
+    AllFit, FieldsFit, Fits, Gave, Gives, InRange, IsNumber, IsSpace, Stops, is_end, is_space, is_whole, next, run,
+    skip_space

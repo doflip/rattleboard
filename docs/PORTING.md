@@ -53,7 +53,12 @@ A proved crate can't depend on an unproved one, so the rules worth proving go in
    out: an import that replaces everything starts the counters again from the file, as in OpenBoard, and a file may
    itself give two tasks the same number. Not proved: that `core/` keeps the counter as `specs/Project.antt` does, and
    the file lock.
+3. **JSON: done**, in `json/`. The writer's text is `specs/Written.antt`, byte for byte, on one line or indented. Any
+   value that is written reads back as the same value (`written_then_read` in `src/back.rt`), if arrays and objects nest
+   at most 127 deep and each `Number` is a JSON number that isn't an `i64`. Whatever the reader accepts is such a value,
+   so it can always be written and read again (`read_written_read`). Not proved: that reading ends, what the reader does
+   with JSON that the writer wouldn't write, the error messages, and the step between JSON values and the board's types
+   (`json_record!` in `core/src/json.rt`). Tests and comparisons with OpenBoard cover those.
 
 Next:
-3. **JSON:** `parse(write(x)) == x` for the export format.
 4. **Log replay:** replaying the log reproduces the snapshot.

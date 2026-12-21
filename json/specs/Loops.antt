@@ -1,0 +1,29 @@
+-- What a loop of the reader still has in front of it, if the text is one that was written.
+from Rattle.json.specs.Reading use AllFit, FieldsFit, Fits, IsSpace
+from Rattle.json.specs.Written use colon, deeper, escaped, fields_from, items_from, quoted, written
+from Rattle.json.types use
+    Value, Value-list, Value-list-view, Value-Object-pair-list, Value-Object-pair-list-view
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from RattleGenerated.Prelude use List, Option, false, ℕ, ◌++◌, ◌∷◌, ◌≡◌
+
+abbrev pub ItemNext :
+    Option ℕ → (room : ℕ) (done : List Value) (rest : List ℕ) (all : Value-list) (tail : List ℕ) → Type 0
+ItemNext layout room done rest all tail =
+    (space : List ℕ) × (item : Value) × (left : Value-list)
+    × IsSpace space × Fits room item × AllFit room left
+    × (Value-list-view all ≡ done ++ item ∷ Value-list-view left)
+    × (rest ≡ space ++ written (deeper layout) item ++ items_from layout false left ++ tail)
+
+abbrev pub FieldNext :
+    Option ℕ → (room : ℕ) (done : List (List ℕ × Value)) (rest : List ℕ) (all : Value-Object-pair-list)
+    (tail : List ℕ) → Type 0
+FieldNext layout room done rest all tail =
+    (space name : List ℕ) × (value : Value) × (left : Value-Object-pair-list)
+    × IsSpace space × IsUtf8 name × Fits room value × FieldsFit room left
+    × (Value-Object-pair-list-view all ≡ done ++ (name, value) ∷ Value-Object-pair-list-view left)
+    × (rest ≡ space ++ quoted name ++ colon layout ++ written (deeper layout) value
+        ++ fields_from layout false left ++ tail)
+
+abbrev pub StringNext : (done rest content tail : List ℕ) → Type 0
+StringNext done rest content tail =
+    (left : List ℕ) × (content ≡ done ++ left) × (rest ≡ escaped left ++ 34 ∷ tail)

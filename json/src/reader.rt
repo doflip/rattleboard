@@ -1,0 +1,443 @@
+//! Each function reads from the front of a text, and gives what it read and the rest.
+//!
+//! What they promise is that they read what `writer` writes. They read other JSON too, as OpenBoard
+//! does, and refuse what isn't JSON; tests and comparisons with OpenBoard cover that.
+
+use crate::Value;
+
+#[derive(Drop)]
+pub(crate) struct Problem<'a> {
+    pub what: &'static str,
+    /// What was left to read when it was found.
+    pub rest: &'a [u8],
+}
+
+fn is_space(byte: u8) -> bool
+    ensures { result ≡ specs.is_space byte }
+{
+    byte == b' ' || byte == b'\t' || byte == b'\n' || byte == b'\r'
+}
+
+pub(crate) fn skip_space<'a>(text: &'a [u8]) -> &'a [u8]
+    ensures { result.now ≡ specs.skip_space text.now }
+{
+    let mut rest = text;
+    while let Some((&byte, after)) = rest.split_first() {
+        if !is_space(byte) {
+            break;
+        }
+        rest = after;
+    }
+    rest
+}
+
+/// What follows `byte`, if the text starts with it.
+fn eat<'a>(text: &'a [u8], byte: u8) -> Option<&'a [u8]>
+    ensures {
+        elim result [
+          | Some rest ↦ text.now ≡ byte ∷ rest.now
+          | None ↦ (rest : List ℕ) → text.now ≢ byte ∷ rest
+        ]
+    }
+{
+    match text.split_first() {
+        Some((&first, rest)) if first == byte => Some(rest),
+        _ => None,
+    }
+}
+
+/// `room` is how many levels of arrays and objects may still open.
+pub(crate) fn value<'a>(text: &'a [u8], room: usize) -> Result<(Value, &'a [u8]), Problem<'a>>
+    ensures reads {
+        (layout : _) (space : _) (written : _) (tail : _)
+        → specs.Fits room written → specs.IsSpace space → specs.Stops tail
+        → text.now ≡ space ++ specs.written layout written ++ tail
+        → specs.Gives result written tail
+    }
+    ensures fits { specs.Gave (specs.Fits room) result }
+{
+    let text = skip_space(text);
+    let Some((&first, rest)) = text.split_first() else {
+        return Err(Problem { what: "unexpected end of file", rest: text });
+    };
+    if first == b'"' {
+        let (read, rest) = string(rest)?;
+        return Ok((Value::Text(read), rest));
+    }
+    if first == b'{' || first == b'[' {
+        if room == 0 {
+            return Err(Problem { what: "recursion limit exceeded", rest: text });
+        }
+        if first == b'[' {
+            let (items, rest) = array(rest, room - 1)?;
+            return Ok((Value::Array(items), rest));
+        }
+        let (fields, rest) = object(rest, room - 1)?;
+        return Ok((Value::Object(fields), rest));
+    }
+    if first == b'-' || (b'0' <= first && first <= b'9') {
+        return number(text);
+    }
+    if first == b'n' {
+        return Ok((Value::Null, word(text, b"null")?));
+    }
+    if first == b't' {
+        return Ok((Value::Bool(true), word(text, b"true")?));
+    }
+    if first == b'f' {
+        return Ok((Value::Bool(false), word(text, b"false")?));
+    }
+    Err(Problem { what: "expected value", rest: text })
+}
+
+fn word<'a>(text: &'a [u8], word: &[u8]) -> Result<&'a [u8], Problem<'a>>
+    ensures {
+        (tail : List ℕ) → text.now ≡ word.now ++ tail
+        → elim result [ Ok rest ↦ rest.now ≡ tail | Err _ ↦ ⊥ ]
+    }
+{
+    let mut rest = text;
+    for &byte in word {
+        match eat(rest, byte) {
+            Some(after) => rest = after,
+            None => return Err(Problem { what: "expected value", rest }),
+        }
+    }
+    Ok(rest)
+}
+
+/// The items after `[`, and what follows `]`.
+fn array<'a>(text: &'a [u8], room: usize) -> Result<(Vec<Value>, &'a [u8]), Problem<'a>>
+    ensures reads {
+        (layout : _) (written : _) (tail : _) → specs.AllFit room written
+        → text.now ≡ specs.items_from layout true written ++ tail
+        → specs.Gives result (types.Value-list-view written) tail
+    }
+    ensures fits { specs.Gave (λ items. specs.AllFit room (types.Value-list-back items)) result }
+{
+    let mut items = Vec::new();
+    if let Some(rest) = eat(skip_space(text), b']') {
+        return Ok((items, rest));
+    }
+    let mut rest = text;
+    'items: loop {
+        let (item, after) = value(rest, room)?;
+        items.push(item);
+        let after = skip_space(after);
+        if let Some(end) = eat(after, b']') {
+            return Ok((items, end));
+        }
+        match eat(after, b',') {
+            Some(next) => rest = next,
+            None => return Err(Problem { what: "expected `,` or `]`", rest: after }),
+        }
+    }
+}
+
+/// The fields after `{`, and what follows `}`.
+fn object<'a>(text: &'a [u8], room: usize) -> Result<(Vec<(String, Value)>, &'a [u8]), Problem<'a>>
+    ensures reads {
+        (layout : _) (written : _) (tail : _) → specs.FieldsFit room written
+        → text.now ≡ specs.fields_from layout true written ++ tail
+        → specs.Gives result (types.Value-Object-pair-list-view written) tail
+    }
+    ensures fits { specs.Gave (λ fields. specs.FieldsFit room (types.Value-Object-pair-list-back fields)) result }
+{
+    let mut fields = Vec::new();
+    if let Some(rest) = eat(skip_space(text), b'}') {
+        return Ok((fields, rest));
+    }
+    let mut rest = text;
+    'fields: loop {
+        let (name, after) = field_name(rest)?;
+        let (item, after) = value(after, room)?;
+        fields.push((name, item));
+        let after = skip_space(after);
+        if let Some(end) = eat(after, b'}') {
+            return Ok((fields, end));
+        }
+        match eat(after, b',') {
+            Some(next) => rest = next,
+            None => return Err(Problem { what: "expected `,` or `}`", rest: after }),
+        }
+    }
+}
+
+/// A field's name and the `:` after it.
+fn field_name<'a>(text: &'a [u8]) -> Result<(String, &'a [u8]), Problem<'a>>
+    ensures reads {
+        (space name tail : List ℕ) → specs.IsSpace space → specs.utf8.IsUtf8 name
+        → text.now ≡ space ++ specs.quoted name ++ 58 ∷ tail
+        → specs.Gives result name tail
+    }
+    ensures fits { specs.Gave specs.utf8.IsUtf8 result }
+{
+    let text = skip_space(text);
+    let Some(rest) = eat(text, b'"') else {
+        return Err(Problem { what: "expected a field name", rest: text });
+    };
+    let (name, rest) = string(rest)?;
+    let rest = skip_space(rest);
+    match eat(rest, b':') {
+        Some(after) => Ok((name, after)),
+        None => Err(Problem { what: "expected `:`", rest }),
+    }
+}
+
+/// How far into a number the reader is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Start,
+    Minus,
+    Zero,
+    Whole,
+    Point,
+    Fraction,
+    Exponent,
+    Sign,
+    Power,
+}
+
+/// The stage after one more byte, or `None` if the number can't go on with it.
+fn next(stage: Stage, byte: u8) -> Option<Stage>
+    ensures { result ≡ specs.next stage byte }
+{
+    let digit = b'0' <= byte && byte <= b'9';
+    match stage {
+        Stage::Start | Stage::Minus => {
+            if byte == b'0' {
+                Some(Stage::Zero)
+            } else if digit {
+                Some(Stage::Whole)
+            } else if byte == b'-' && stage == Stage::Start {
+                Some(Stage::Minus)
+            } else {
+                None
+            }
+        }
+        Stage::Zero | Stage::Whole | Stage::Fraction => {
+            if digit && stage != Stage::Zero {
+                Some(stage)
+            } else if byte == b'.' && stage != Stage::Fraction {
+                Some(Stage::Point)
+            } else if byte == b'e' || byte == b'E' {
+                Some(Stage::Exponent)
+            } else {
+                None
+            }
+        }
+        Stage::Point => if digit { Some(Stage::Fraction) } else { None },
+        Stage::Exponent => {
+            if digit {
+                Some(Stage::Power)
+            } else if byte == b'+' || byte == b'-' {
+                Some(Stage::Sign)
+            } else {
+                None
+            }
+        }
+        Stage::Sign | Stage::Power => if digit { Some(Stage::Power) } else { None },
+    }
+}
+
+/// The stage where the number at the front of `text` ends, and how long it is.
+fn scan(text: &[u8]) -> (Stage, usize)
+    ensures runs { specs.run types.Start text.now ≡ (result.0, drop result.1 text.now) }
+    ensures within { result.1 ≤ length text.now }
+{
+    let mut stage = Stage::Start;
+    let mut len = 0;
+    while len < text.len() {
+        match next(stage, text[len]) {
+            Some(after) => stage = after,
+            None => break,
+        }
+        len += 1;
+    }
+    (stage, len)
+}
+
+fn is_whole(stage: Stage) -> bool
+    ensures { result ≡ specs.is_whole stage }
+{
+    matches!(stage, Stage::Zero | Stage::Whole)
+}
+
+/// Whether a number may end at this stage.
+fn is_end(stage: Stage) -> bool
+    ensures { result ≡ specs.is_end stage }
+{
+    matches!(stage, Stage::Zero | Stage::Whole | Stage::Fraction | Stage::Power)
+}
+
+/// A number doesn't go on after a 0 with a digit, so "01" isn't one.
+fn digit_next(rest: &[u8]) -> bool
+    ensures { specs.Stops rest.now → result ≡ false }
+{
+    match rest.split_first() {
+        Some((&byte, _)) => b'0' <= byte && byte <= b'9',
+        None => false,
+    }
+}
+
+fn number<'a>(text: &'a [u8]) -> Result<(Value, &'a [u8]), Problem<'a>>
+    ensures whole {
+        (number : ℤ) (tail : List ℕ) → specs.InRange number → specs.Stops tail
+        → text.now ≡ specs.decimal.of_integer number ++ tail
+        → specs.Gives result (types.Int number) tail
+    }
+    ensures other {
+        (number tail : List ℕ) → specs.IsNumber number → specs.Stops tail
+        → text.now ≡ number ++ tail
+        → specs.Gives result (types.Number number) tail
+    }
+    ensures fits { (room : ℕ) → specs.Gave (specs.Fits room) result }
+{
+    let (stage, len) = scan(text);
+    let (front, rest) = text.split_at(len);
+    if digit_next(rest) || !is_end(stage) {
+        return Err(Problem { what: "invalid number", rest });
+    }
+    let Ok(read) = std::str::from_utf8(front) else {
+        return Err(Problem { what: "invalid text", rest });
+    };
+    // "-0" is a float to serde_json, so it isn't an integer here either.
+    if is_whole(stage) && read != "-0" {
+        if let Ok(number) = read.parse::<i64>() {
+            return Ok((Value::Int(number), rest));
+        }
+    }
+    Ok((Value::Number(String::from(read)), rest))
+}
+
+/// The text up to the closing quote, and what follows that.
+fn string<'a>(text: &'a [u8]) -> Result<(String, &'a [u8]), Problem<'a>>
+    ensures reads {
+        (content tail : List ℕ) → specs.utf8.IsUtf8 content
+        → text.now ≡ specs.escaped content ++ 34 ∷ tail
+        → specs.Gives result content tail
+    }
+    ensures fits { specs.Gave specs.utf8.IsUtf8 result }
+{
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut rest = text;
+    'bytes: loop {
+        let Some((&byte, after)) = rest.split_first() else {
+            return Err(Problem { what: "unexpected end of file in a string", rest });
+        };
+        if byte == b'"' {
+            return match String::from_utf8(bytes) {
+                Ok(read) => Ok((read, after)),
+                Err(_) => Err(Problem { what: "invalid text", rest }),
+            };
+        }
+        if byte == b'\\' {
+            let (c, after) = escape(after)?;
+            push_char(&mut bytes, c);
+            rest = after;
+        } else if byte < 0x20 {
+            return Err(Problem { what: "control character in a string", rest });
+        } else {
+            bytes.push(byte);
+            rest = after;
+        }
+    }
+}
+
+fn push_char(bytes: &mut Vec<u8>, c: char)
+    ensures { bytes.new ≡ bytes.old ++ specs.utf8.encode c }
+{
+    let mut buffer = [0; 4];
+    bytes.extend_from_slice(c.encode_utf8(&mut buffer).as_bytes());
+}
+
+/// The character that an escape stands for, from after its `\`.
+fn escape<'a>(text: &'a [u8]) -> Result<(char, &'a [u8]), Problem<'a>>
+    ensures {
+        (byte : ℕ) (tail : List ℕ) → 92 ∷ text.now ≡ specs.escape byte ++ tail
+        → specs.Gives result byte tail
+    }
+{
+    let Some((&kind, rest)) = text.split_first() else {
+        return Err(Problem { what: "unexpected end of file in a string", rest: text });
+    };
+    if kind == b'"' || kind == b'\\' || kind == b'/' {
+        return Ok((kind as char, rest));
+    }
+    if kind == b'b' {
+        return Ok(('\u{8}', rest));
+    }
+    if kind == b'f' {
+        return Ok(('\u{c}', rest));
+    }
+    if kind == b'n' {
+        return Ok(('\n', rest));
+    }
+    if kind == b'r' {
+        return Ok(('\r', rest));
+    }
+    if kind == b't' {
+        return Ok(('\t', rest));
+    }
+    if kind != b'u' {
+        return Err(Problem { what: "invalid escape", rest });
+    }
+    let (first, rest) = hex4(rest)?;
+    if first < 0xd800 || 0xdc00 <= first {
+        return match char::from_u32(first) {
+            Some(c) => Ok((c, rest)),
+            None => Err(Problem { what: "lone surrogate in a string", rest }),
+        };
+    }
+    let Some(after) = eat(rest, b'\\') else {
+        return Err(Problem { what: "lone surrogate in a string", rest });
+    };
+    let Some(after) = eat(after, b'u') else {
+        return Err(Problem { what: "lone surrogate in a string", rest: after });
+    };
+    let (second, rest) = hex4(after)?;
+    if second < 0xdc00 || 0xe000 <= second {
+        return Err(Problem { what: "lone surrogate in a string", rest });
+    }
+    match char::from_u32(0x10000 + (first - 0xd800) * 0x400 + (second - 0xdc00)) {
+        Some(c) => Ok((c, rest)),
+        None => Err(Problem { what: "lone surrogate in a string", rest }),
+    }
+}
+
+/// Four hexadecimal digits.
+fn hex4<'a>(text: &'a [u8]) -> Result<(u32, &'a [u8]), Problem<'a>>
+    ensures reads {
+        (byte : ℕ) (tail : List ℕ) → byte < 256
+        → text.now ≡ 48 ∷ 48 ∷ specs.hex (byte / 16) ∷ specs.hex (byte % 16) ∷ tail
+        → specs.Gives result byte tail
+    }
+    ensures small { specs.Gave (λ code. code < 65536) result }
+{
+    let (a, rest) = hex_digit(text)?;
+    let (b, rest) = hex_digit(rest)?;
+    let (c, rest) = hex_digit(rest)?;
+    let (d, rest) = hex_digit(rest)?;
+    Ok((((a * 16 + b) * 16 + c) * 16 + d, rest))
+}
+
+fn hex_digit<'a>(text: &'a [u8]) -> Result<(u32, &'a [u8]), Problem<'a>>
+    ensures reads {
+        (digit : ℕ) (tail : List ℕ) → digit < 16 → text.now ≡ specs.hex digit ∷ tail
+        → specs.Gives result digit tail
+    }
+    ensures small { specs.Gave (λ digit. digit < 16) result }
+{
+    let Some((&byte, rest)) = text.split_first() else {
+        return Err(Problem { what: "invalid escape", rest: text });
+    };
+    if b'0' <= byte && byte <= b'9' {
+        Ok(((byte - b'0') as u32, rest))
+    } else if b'a' <= byte && byte <= b'f' {
+        Ok(((byte - b'a') as u32 + 10, rest))
+    } else if b'A' <= byte && byte <= b'F' {
+        Ok(((byte - b'A') as u32 + 10, rest))
+    } else {
+        Err(Problem { what: "invalid escape", rest: text })
+    }
+}

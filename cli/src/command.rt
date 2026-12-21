@@ -2,7 +2,7 @@
 //! `parse_command` in OpenBoard's `agent.rs`.
 
 use board::error::CoreError;
-use board::json::Value;
+use board::json::{Value, sorted};
 
 #[derive(Debug, PartialEq)]
 pub enum Command {
@@ -333,7 +333,7 @@ mod tests {
     fn parsed(line: &[&str]) -> String {
         let args: Vec<String> = line.iter().map(|word| word.to_string()).collect();
         match parse_command(&args) {
-            Ok(Command::Tool(tool, options)) => format!("{tool} {}", options.sorted().compact()),
+            Ok(Command::Tool(tool, options)) => format!("{tool} {}", sorted(options).compact()),
             Ok(other) => format!("{other:?}"),
             Err(error) => error.to_string(),
         }
