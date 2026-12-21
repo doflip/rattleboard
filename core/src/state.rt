@@ -1,7 +1,7 @@
 //! Everything a store holds, as tables in memory, and the row changes that build it. The store's
 //! file is a list of these changes, so replaying them gives the same state.
 
-use std::collections::BTreeMap;
+use journal::{Rows, change};
 
 use crate::error::CoreError;
 use crate::json::{Json, Value, json_record};
@@ -254,30 +254,37 @@ impl Json for Op {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct State {
     pub meta: Meta,
-    pub projects: BTreeMap<String, Project>,
-    pub counters: BTreeMap<String, Counter>,
-    pub lanes: BTreeMap<String, Lane>,
-    pub labels: BTreeMap<String, TaskLabel>,
-    pub cycles: BTreeMap<String, Cycle>,
-    pub modules: BTreeMap<String, Module>,
-    pub tasks: BTreeMap<String, TaskItem>,
-    pub pins: BTreeMap<String, Pin>,
-    pub links: BTreeMap<String, ItemLink>,
-    pub outside_links: BTreeMap<String, OutsideLink>,
-    pub history: BTreeMap<i64, HistoryEntry>,
-    pub deletions: BTreeMap<i64, Deletion>,
+    pub projects: Rows<String, Project>,
+    pub counters: Rows<String, Counter>,
+    pub lanes: Rows<String, Lane>,
+    pub labels: Rows<String, TaskLabel>,
+    pub cycles: Rows<String, Cycle>,
+    pub modules: Rows<String, Module>,
+    pub tasks: Rows<String, TaskItem>,
+    pub pins: Rows<String, Pin>,
+    pub links: Rows<String, ItemLink>,
+    pub outside_links: Rows<String, OutsideLink>,
+    pub history: Rows<i64, HistoryEntry>,
+    pub deletions: Rows<i64, Deletion>,
 }
 
-/// Replaces or adds a row, and gives the change that undoes it.
+/// The same rows. Each has its key in it.
+impl PartialEq for State {
+    fn eq(&self, other: &State) -> bool {
+        self.snapshot() == other.snapshot()
+    }
+}
+
+/// Puts a row at its key and gives the change that undoes it.
 macro_rules! put {
-    ($rows:expr, $row:ident, $id:expr, $kind:ident) => {{
-        let id = $id.clone();
-        match $rows.insert(id.clone(), $row) {
+    ($rows:expr, $row:ident, $key:expr, $kind:ident) => {{
+        let key = $key.clone();
+        match change(&mut $rows, key.clone(), Some($row)) {
             Some(old) => Some(Op::Put(Row::$kind(old))),
-            None => Some(Op::Delete(Table::$kind, id)),
+            None => Some(Op::Delete(Table::$kind, key.to_string())),
         }
     }};
 }
@@ -286,18 +293,18 @@ impl State {
     pub fn new(device: String) -> State {
         State {
             meta: Meta { device, clock: String::new(), last_seq: 0 },
-            projects: BTreeMap::new(),
-            counters: BTreeMap::new(),
-            lanes: BTreeMap::new(),
-            labels: BTreeMap::new(),
-            cycles: BTreeMap::new(),
-            modules: BTreeMap::new(),
-            tasks: BTreeMap::new(),
-            pins: BTreeMap::new(),
-            links: BTreeMap::new(),
-            outside_links: BTreeMap::new(),
-            history: BTreeMap::new(),
-            deletions: BTreeMap::new(),
+            projects: Rows::new(),
+            counters: Rows::new(),
+            lanes: Rows::new(),
+            labels: Rows::new(),
+            cycles: Rows::new(),
+            modules: Rows::new(),
+            tasks: Rows::new(),
+            pins: Rows::new(),
+            links: Rows::new(),
+            outside_links: Rows::new(),
+            history: Rows::new(),
+            deletions: Rows::new(),
         }
     }
 
@@ -319,41 +326,28 @@ impl State {
                 Row::Pin(row) => put!(self.pins, row, row.id, Pin),
                 Row::Link(row) => put!(self.links, row, row.id, Link),
                 Row::Outside(row) => put!(self.outside_links, row, row.id, Outside),
-                Row::History(row) => {
-                    let seq = row.change.seq;
-                    match self.history.insert(seq, row) {
-                        Some(old) => Some(Op::Put(Row::History(old))),
-                        None => Some(Op::Delete(Table::History, seq.to_string())),
-                    }
-                }
-                Row::Deletion(row) => {
-                    let seq = row.seq;
-                    match self.deletions.insert(seq, row) {
-                        Some(old) => Some(Op::Put(Row::Deletion(old))),
-                        None => Some(Op::Delete(Table::Deletion, seq.to_string())),
-                    }
-                }
+                Row::History(row) => put!(self.history, row, row.change.seq, History),
+                Row::Deletion(row) => put!(self.deletions, row, row.seq, Deletion),
             },
             Op::Delete(table, id) => {
-                let id = id.as_str();
                 let old = match table {
                     Table::Meta => None,
-                    Table::Project => self.projects.remove(id).map(Row::Project),
-                    Table::Counter => self.counters.remove(id).map(Row::Counter),
-                    Table::Lane => self.lanes.remove(id).map(Row::Lane),
-                    Table::Label => self.labels.remove(id).map(Row::Label),
-                    Table::Cycle => self.cycles.remove(id).map(Row::Cycle),
-                    Table::Module => self.modules.remove(id).map(Row::Module),
-                    Table::Task => self.tasks.remove(id).map(Row::Task),
-                    Table::Pin => self.pins.remove(id).map(Row::Pin),
-                    Table::Link => self.links.remove(id).map(Row::Link),
-                    Table::Outside => self.outside_links.remove(id).map(Row::Outside),
+                    Table::Project => change(&mut self.projects, id, None).map(Row::Project),
+                    Table::Counter => change(&mut self.counters, id, None).map(Row::Counter),
+                    Table::Lane => change(&mut self.lanes, id, None).map(Row::Lane),
+                    Table::Label => change(&mut self.labels, id, None).map(Row::Label),
+                    Table::Cycle => change(&mut self.cycles, id, None).map(Row::Cycle),
+                    Table::Module => change(&mut self.modules, id, None).map(Row::Module),
+                    Table::Task => change(&mut self.tasks, id, None).map(Row::Task),
+                    Table::Pin => change(&mut self.pins, id, None).map(Row::Pin),
+                    Table::Link => change(&mut self.links, id, None).map(Row::Link),
+                    Table::Outside => change(&mut self.outside_links, id, None).map(Row::Outside),
                     Table::History => match id.parse::<i64>() {
-                        Ok(seq) => self.history.remove(&seq).map(Row::History),
+                        Ok(seq) => change(&mut self.history, seq, None).map(Row::History),
                         Err(_) => None,
                     },
                     Table::Deletion => match id.parse::<i64>() {
-                        Ok(seq) => self.deletions.remove(&seq).map(Row::Deletion),
+                        Ok(seq) => change(&mut self.deletions, seq, None).map(Row::Deletion),
                         Err(_) => None,
                     },
                 };

@@ -6,6 +6,7 @@ rattle_library(
     proved = False,
     deps = [
         "//claims",
+        "//journal",
         "//json",
         "//numbers",
         "@rattle//library/std",

@@ -164,31 +164,34 @@ impl LogFile {
         let mut bytes = Vec::new();
         file.seek(SeekFrom::Start(self.end)).map_err(|error| storage("read", &self.path, error))?;
         file.read_to_end(&mut bytes).map_err(|error| storage("read", &self.path, error))?;
-        let mut start = 0;
-        while let Some(length) = bytes[start..].iter().position(|byte| *byte == b'\n') {
-            let at = self.end;
-            let wrong = |problem: String| self.damaged(&format!("the change at byte {at} can't be read ({problem})"));
-            let line = std::str::from_utf8(&bytes[start..start + length]).map_err(|_| wrong("not text".to_string()))?;
-            let value = Value::parse(line).map_err(wrong)?;
-            let ops: Vec<Op> = field(&value, "ops", None).map_err(wrong)?;
-            let snapshot: bool = field(&value, "snapshot", Some(false)).map_err(wrong)?;
+        let from = self.end;
+        let reading = journal::read(&bytes);
+        for (value, end) in reading.transactions {
+            let ops: Vec<Op> = field(&value, "ops", None).map_err(|problem| self.unreadable(problem))?;
+            let snapshot: bool = field(&value, "snapshot", Some(false)).map_err(|problem| self.unreadable(problem))?;
             for op in ops {
                 state.apply(op);
             }
-            start += length + 1;
-            self.end = at + length as u64 + 1;
+            self.end = from + end as u64;
             if snapshot {
                 self.base = self.end;
             }
         }
-        Ok(())
+        match reading.problem {
+            Some(problem) => Err(self.unreadable(problem)),
+            None => Ok(()),
+        }
+    }
+
+    /// The change after `end` can't be read.
+    fn unreadable(&self, problem: String) -> CoreError {
+        self.damaged(&format!("the change at byte {} can't be read ({problem})", self.end))
     }
 
     /// Writes one transaction and waits until it is on disk. Call it after `refresh`, with the
     /// exclusive lock held since. After an error the file is as before, or is read again to see.
     pub fn append(&mut self, ops: &[Op], actor: &str, at: i64) -> Result<(), CoreError> {
-        let mut line = transaction(ops, actor, at, false).compact();
-        line.push('\n');
+        let line = journal::line(&transaction(ops, actor, at, false));
         let mut options = OpenOptions::new();
         options.write(true);
         let mut file = options.open(self.path.as_str()).map_err(|error| storage("open", &self.path, error))?;
@@ -216,10 +219,8 @@ impl LogFile {
     /// the new one. It also makes the first file. Call it with the exclusive lock held.
     pub fn replace(&mut self, state: &State, generation: String, at: i64) -> Result<(), CoreError> {
         let header = Header { format: FORMAT.to_string(), version: VERSION, generation };
-        let mut text = header.write().compact();
-        text.push('\n');
-        text.push_str(&transaction(&state.snapshot(), "", at, true).compact());
-        text.push('\n');
+        let mut text = journal::line(&header.write());
+        text.push_str(&journal::line(&transaction(&state.snapshot(), "", at, true)));
         let new_path = format!("{}.new", self.path);
         let mut file = File::create(new_path.as_str()).map_err(|error| storage("create", &new_path, error))?;
         file.write_all(text.as_bytes())

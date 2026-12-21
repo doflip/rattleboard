@@ -1,0 +1,88 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Changes ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Traits.Cmp use IsTotalOrder, Ordering, is_eq
+from Rattle.journal.crate.needs use change-returns-clause-makes-goal, last_of_each-left-preserved-goal
+from Rattle.journal.crate.proofs.Reader use cut, take-all
+from Rattle.journal.specs.Board use contents, is_changed, last_of_each
+from Rattle.std.contracts use
+    collections-btree_map-BTreeMap-kept_invariants-Hidden, collections-btree_map-BTreeMap-read-Hidden
+from Rattle.std.specs.Collections.BTree use Alters, has
+from Rattle.std.specs.Lemmas.Ordered use lookup-inserted, lookup-removed
+from RattleGenerated.Prelude use
+    Bool, List, None, Some, [], cond, false, inl, inr, length, not, refl, take, true, ⊤, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌||◌, ◌∷◌, ◌≡◌
+from native.List use get_elem?, lengths
+from std.List use append_assoc, reverse, reverse-append
+from std.Path use ap, sym, ◌∙◌
+
+pub change-returns-clause-makes {𝓁} :
+    ⦃the-collections-btree_map-BTreeMap-read : collections-btree_map-BTreeMap-read-Hidden {𝓁}⦄
+    ⦃the-collections-btree_map-BTreeMap-kept_invariants : collections-btree_map-BTreeMap-kept_invariants-Hidden {𝓁}⦄
+    → change-returns-clause-makes-goal {𝓁}
+change-returns-clause-makes generics known sought = elim known.match-row.branch [
+  | inl way ↦
+    let alters = way.insert.ensures.value.1 in
+    rw (alters.1, way.in-Some.is)
+      (lookup-inserted generics.K-Ord.total known.args.key way.in-Some.field-0 sought known.args.rows.old
+        alters.0.0.ascends)
+  | inr way ↦
+    let alters = way.remove.ensures.removes.1 in
+    rw (alters.1, way.in-None.is)
+      (lookup-removed generics.K-Ord.total known.args.key sought known.args.rows.old alters.0.0.ascends)
+]
+
+-- ---- last_of_each
+
+popped : {A : Type 0} (list : List A) (last : A) → get_elem? list (length list - 1) ≡ Some last
+    → list ≡ take (length list - 1) list ++ [ last ]
+popped [] _ found = absurd grind
+popped (first ∷ rest) last found =
+    let all = first ∷ rest in
+    let whole : length all - 1 + 1 ≡ length all = grind in
+    sym (ap (λ it. take it all) whole ∙ take-all all (length all) omega) ∙ (cut all (length all - 1) last found).0
+
+reverse-last : {A : Type 0} (list : List A) (last : A) → reverse (list ++ [ last ]) ≡ last ∷ reverse list
+reverse-last list last = reverse-append list [ last ]
+
+inserted : {K : Type 0} {cmp : K → K → Ordering} (order : IsTotalOrder cmp) (old new : List (K × ⊤)) (key sought : K)
+    → Alters cmp old new (cmp key) (Some (key, tt)) (Some tt)
+    → has (cmp sought) new ≡ is_eq (cmp sought key) || has (cmp sought) old
+inserted {cmp} order old new key sought alters =
+    let found = lookup-inserted order key tt sought old alters.0.0.ascends in
+    grind_qf only (alters.1, found)
+
+later-ones : {K C : Type 0} (cmp : K → K → Ordering) (first : K × C) (seen : List (K × C)) (new : Bool)
+    → new ≡ not (is_changed cmp first.0 seen)
+    → contents (last_of_each cmp (first ∷ seen))
+      ≡ cond new (first.1 ∷ contents (last_of_each cmp seen)) (contents (last_of_each cmp seen))
+later-ones cmp first seen new is = go (is_changed cmp first.0 seen) refl
+  where
+    go : (later : Bool) → is_changed cmp first.0 seen ≡ later
+        → contents (last_of_each cmp (first ∷ seen))
+          ≡ cond new (first.1 ∷ contents (last_of_each cmp seen)) (contents (last_of_each cmp seen))
+    go true at = rw (is, at) refl
+    go false at = rw (is, at) refl
+
+pub last_of_each-left-preserved {𝓁} : last_of_each-left-preserved-goal {𝓁}
+last_of_each-left-preserved generics known =
+    let (seen, changes-is, last-is, seen-is) = known.left.invariant in
+    let first = known.in-Some.field-0 in
+    let order = generics.K-Ord.total in
+    let inserts = known.insert.ensures.value in
+    let is-new : known.insert.result ≡ not (is_changed generics.K-Ord.cmp first.0 seen) =
+      inserts.0 ∙ ap not (seen-is first.0) in
+    let after = later-ones generics.K-Ord.cmp first seen known.insert.result is-new in
+    let shorter : known.left.left ≡ known.borrow-pop.new ++ [ first ] =
+      popped known.left.left first (sym known.pop.ensures.last ∙ known.in-Some.is)
+      ∙ ap (λ it. it ++ [ first ]) (sym known.pop.ensures.rest) in
+    (first ∷ seen,
+      changes-is ∙ ap (λ it. it ++ seen) shorter ∙ append_assoc known.borrow-pop.new [ first ] seen,
+      elim known.if-insert.branch [
+        | inl way ↦
+          ap reverse (way.last-is ∙ way.push.ensures.value) ∙ reverse-last known.left.last first.1
+          ∙ ap (λ it. first.1 ∷ it) last-is ∙ sym (rw way.if-insert.is at after)
+        | inr way ↦ ap reverse way.last-is ∙ last-is ∙ sym (rw way.if-insert.is at after)
+      ],
+      λ key.
+        inserted order known.left.seen known.borrow-insert.new first.0 key inserts.1
+        ∙ ap (λ it. is_eq (generics.K-Ord.cmp key first.0) || it) (seen-is key))

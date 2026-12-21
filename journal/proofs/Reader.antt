@@ -1,0 +1,125 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Reader ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.journal.crate.needs use
+    read-loop-rest-preserved-goal, read-returns-else-from_utf8-goal, read-returns-goal, read-returns-in-Err-goal,
+    split_line-loop-len-preserved-goal, split_line-returns-goal, split_line-returns-then-text-eq10-goal
+from Rattle.journal.crate.proofs.Lines use Starts, first-line, no-line, one-append, written-good
+from Rattle.journal.specs.Text use AllFit, OneLine, line, lines, placed
+from Rattle.json.specs use written
+from Rattle.json.types use MAX_NESTING, Value
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], drop, length, refl, take, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌
+from native.List use get_elem?, length-append, lengths
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- split_line
+
+pub cut : {A : Type 0} (text : List A) (at : ℕ) (byte : A) → get_elem? text at ≡ Some byte
+    → (take (at + 1) text ≡ take at text ++ [ byte ]) × (text ≡ take at text ++ byte ∷ drop (at + 1) text)
+cut [] _ _ found = absurd grind
+cut (first ∷ text) zero byte found = grind
+cut (first ∷ text) (suc at) byte found =
+    let (taken, whole) = cut text at byte grind in (grind only (taken), grind only (whole))
+
+pub take-all : {A : Type 0} (text : List A) (len : ℕ) → length text ≤ len → take len text ≡ text
+take-all [] len _ = grind
+take-all (first ∷ text) zero less = absurd grind
+take-all (first ∷ text) (suc len) less = grind only (take-all text len grind)
+
+pub split_line-returns-then-text-eq10 {𝓁} : split_line-returns-then-text-eq10-goal {𝓁}
+split_line-returns-then-text-eq10 known =
+    let (_, whole) = cut known.args.text.now known.loop-len.len known.element-text.value known.element-text.is in
+    (subst OneLine (sym known.split_at.ensures.front) known.loop-len.invariant.1,
+      whole
+      ∙ ap (λ it. take known.loop-len.len known.args.text.now ++ it ∷ drop (known.loop-len.len + 1) known.args.text.now)
+          known.if-text-eq10.is
+      ∙ sym (rw (known.split_at.ensures.front, known.split_at-then-text-eq10.ensures.rest) refl))
+
+pub split_line-loop-len-preserved {𝓁} : split_line-loop-len-preserved-goal {𝓁}
+split_line-loop-len-preserved known =
+    let (taken, _) = cut known.args.text.now known.loop-len.len known.element-text.value known.element-text.is in
+    (grind only (known.loop-len-test.is, known.len-2.is, known.len.ensures.value),
+      subst OneLine (sym (ap (λ it. take it known.args.text.now) known.len-2.is ∙ taken))
+        (one-append (take known.loop-len.len known.args.text.now) [ known.element-text.value ] known.loop-len.invariant.1
+          (known.if-text-eq10.is, tt)))
+
+pub split_line-returns {𝓁} : split_line-returns-goal {𝓁}
+split_line-returns known =
+    subst OneLine
+      (take-all known.args.text.now known.loop-len.len (grind only (known.loop-len-test.is, known.len.ensures.value)))
+      known.loop-len.invariant.1
+
+-- ---- read
+
+valid : (left : List Value) (unfinished line after : List ℕ) → Starts left unfinished line after → IsUtf8 line
+valid _ _ _ _ (first, _, _, fits, _, is, _) = subst IsUtf8 (sym is) (written-good first MAX_NESTING fits).1
+
+placed-step : (done : List (Value × ℕ)) (left others : List Value) (first got : Value) (start end at : ℕ)
+    (all new : List (Value × ℕ))
+    → left ≡ first ∷ others
+    → got ≡ first
+    → start + length (line first) ≡ end
+    → at ≡ end
+    → done ++ placed start left ≡ all
+    → new ≡ done ++ [ (got, at) ]
+    → new ++ placed end others ≡ all
+placed-step done left others first got start end at all new left-is got-is end-is at-is before new-is =
+    rw (new-is, got-is, at-is)
+      (append_assoc done [ (first, end) ] (placed end others)
+        ∙ ap (λ it. done ++ (first, it) ∷ placed it others) (sym end-is)
+        ∙ ap (λ it. done ++ placed start it) (sym left-is)
+        ∙ before)
+
+pub read-returns-else-from_utf8 {𝓁} : read-returns-else-from_utf8-goal {𝓁}
+read-returns-else-from_utf8 known all unfinished fit one same =
+    let (left, fits, rest-is, less, placed-is) = known.loop-rest.invariant all unfinished fit one same in
+    let split = rw known.in-Some.is at known.split_line.ensures.value in
+    let starts = first-line left unfinished known.in-Some.field-0.0.now known.in-Some.field-0.1.now fits one split.0
+      (sym rest-is ∙ split.1) in
+    absurd (rw known.in-Err.is at known.from_utf8-line.ensures.value
+      (valid left unfinished known.in-Some.field-0.0.now known.in-Some.field-0.1.now starts))
+
+pub read-returns-in-Err {𝓁} : read-returns-in-Err-goal {𝓁}
+read-returns-in-Err known all unfinished fit one same =
+    let (left, fits, rest-is, less, placed-is) = known.loop-rest.invariant all unfinished fit one same in
+    let split = rw known.in-Some.is at known.split_line.ensures.value in
+    let starts = first-line left unfinished known.in-Some.field-0.0.now known.in-Some.field-0.1.now fits one split.0
+      (sym rest-is ∙ split.1) in
+    let (first, others, left-is, first-fits, others-fit, line-is, after-is) = starts in
+    let text-is : known.in-Ok.field-0.now ≡ written None first =
+      (rw known.in-Ok.is at known.from_utf8-line.ensures.value).1 ∙ line-is in
+    let read-is = known.parse.ensures.reads None first first-fits text-is in
+    absurd (cc only (read-is, known.in-Err-parse.is))
+
+pub read-loop-rest-preserved {𝓁} : read-loop-rest-preserved-goal {𝓁}
+read-loop-rest-preserved known all unfinished fit one same =
+    let (left, fits, rest-is, less, placed-is) = known.loop-rest.invariant all unfinished fit one same in
+    let split = rw known.in-Some.is at known.split_line.ensures.value in
+    let starts = first-line left unfinished known.in-Some.field-0.0.now known.in-Some.field-0.1.now fits one split.0
+      (sym rest-is ∙ split.1) in
+    let (first, others, left-is, first-fits, others-fit, line-is, after-is) = starts in
+    let text-is : known.in-Ok.field-0.now ≡ written None first =
+      (rw known.in-Ok.is at known.from_utf8-line.ensures.value).1 ∙ line-is in
+    let read-is = known.parse.ensures.reads None first first-fits text-is in
+    let is : known.in-Ok-parse.field-0 ≡ first = cc only (read-is, known.in-Ok-parse.is) in
+    let long : length known.loop-rest.rest.now ≡ length (line first) + length known.in-Some.field-0.1.now =
+      grind only (split.1, line-is, lengths) in
+    (others, others-fit, after-is, omega only (long, less),
+      placed-step known.loop-rest.transactions left others first known.in-Ok-parse.field-0
+        (length known.args.text.now - length known.loop-rest.rest.now)
+        (length known.args.text.now - length known.in-Some.field-0.1.now) known.saturating_sub.result (placed 0 all)
+        known.borrow-push.new left-is is (omega only (long, less))
+        (grind only (known.saturating_sub.ensures.value, known.len.ensures.value, known.len-in-Ok.ensures.value))
+        placed-is known.push.ensures.value)
+
+pub read-returns {𝓁} : read-returns-goal {𝓁}
+read-returns known all unfinished fit one same =
+    let (left, _, rest-is, _, placed-is) = known.loop-rest.invariant all unfinished fit one same in
+    let ends = rw known.in-None.is at known.split_line.ensures.value in
+    let none = no-line left unfinished (subst OneLine rest-is ends) in
+    (grind only (none, placed-is, append-nil), refl)

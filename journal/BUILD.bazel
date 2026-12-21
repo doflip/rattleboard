@@ -1,0 +1,18 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+# The log a store is kept in. Proved: reading it gives the board as of the last finished write.
+rattle_library(
+    name = "journal",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//json",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "journal_test",
+    size = "small",
+    crate = ":journal",
+    proved = False,
+)
