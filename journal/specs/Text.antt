@@ -1,0 +1,24 @@
+from Rattle.json.specs use Fits, written
+from Rattle.json.types use MAX_NESTING, Value
+from RattleGenerated.Prelude use List, None, [], length, ℕ, ⊤, ◌++◌, ◌+◌, ◌∷◌, ◌≡◌, ◌≢◌
+
+abbrev pub OneLine : List ℕ → Type 0
+OneLine [] = ⊤
+OneLine (byte ∷ rest) = (byte ≢ 10) × OneLine rest
+
+abbrev pub line : Value → List ℕ
+line transaction = written None transaction ++ [ 10 ]
+
+abbrev pub lines : List Value → List ℕ
+lines [] = []
+lines (first ∷ rest) = line first ++ lines rest
+
+-- Every value that a program reads or builds is like this, unless it nests too deep: see `json`.
+abbrev pub AllFit : List Value → Type 0
+AllFit [] = ⊤
+AllFit (first ∷ rest) = Fits MAX_NESTING first × AllFit rest
+
+-- Each with where its line ends.
+abbrev pub placed : (start : ℕ) → List Value → List (Value × ℕ)
+placed _ [] = []
+placed start (first ∷ rest) = (first, start + length (line first)) ∷ placed (start + length (line first)) rest

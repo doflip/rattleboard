@@ -1,0 +1,151 @@
+#![targets("x86_64-linux")]
+//! The log that a store is kept in: a transaction is a JSON value on a line of its own, and the
+//! board is what its changes make, one after another.
+//!
+//! `specs/File.antt` says how the file changes with writes, crashes and snapshots, and
+//! `proofs/History.antt` proves that reading it always gives the board as of the last finished write.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use json::Value;
+
+/// A table's rows. In the Rust dialect, `BTreeMap` means another type.
+pub type Rows<K: Ord, R> = BTreeMap<K, R>;
+
+/// A transaction's line.
+pub fn line(transaction: &Value) -> String
+    ensures { result ≡ specs.line transaction.now }
+{
+    let mut text = transaction.compact();
+    text.push_str("\n");
+    text
+}
+
+#[derive(Debug, Drop)]
+pub struct Reading {
+    /// The transactions, each with where its line ends.
+    pub transactions: Vec<(Value, usize)>,
+    /// Why the line after those can't be read.
+    pub problem: Option<String>,
+}
+
+/// Reads the whole lines of `text`. What follows the last of them is a write that never finished.
+pub fn read(text: &[u8]) -> Reading
+    ensures {
+        (transactions : _) (unfinished : List ℕ) → specs.AllFit transactions → specs.OneLine unfinished
+        → text.now ≡ specs.lines transactions ++ unfinished
+        → (result.transactions ≡ specs.placed 0 transactions) × (result.problem ≡ None)
+    }
+{
+    let mut transactions = Vec::new();
+    let mut rest = text;
+    while let Some((line, after)) = split_line(rest) {
+        let Ok(line) = std::str::from_utf8(line) else {
+            return Reading { transactions, problem: Some(String::from("not text")) };
+        };
+        match Value::parse(line) {
+            Ok(transaction) => transactions.push((transaction, text.len().saturating_sub(after.len()))),
+            Err(problem) => return Reading { transactions, problem: Some(problem) },
+        }
+        rest = after;
+    }
+    Reading { transactions, problem: None }
+}
+
+/// The first line, without its end, and what follows it. `None` if no line ends.
+fn split_line<'a>(text: &'a [u8]) -> Option<(&'a [u8], &'a [u8])>
+    ensures {
+        elim result [
+          | Some it ↦ specs.OneLine it.0.now × (text.now ≡ it.0.now ++ 10 ∷ it.1.now)
+          | None ↦ specs.OneLine text.now
+        ]
+    }
+{
+    let mut len = 0;
+    while len < text.len() {
+        if text[len] == b'\n' {
+            return Some((text.split_at(len).0, text.split_at(len + 1).1));
+        }
+        len += 1;
+    }
+    None
+}
+
+/// Puts a row at its key, or deletes the one there. Gives what was there: putting that back undoes it.
+pub fn change<K: Ord + Drop, R: Drop>(rows: &mut Rows<K, R>, key: K, row: Option<R>) -> Option<R>
+    ensures was { result ≡ specs.rows K-Ord.cmp rows.old key }
+    ensures makes {
+        specs.Same (specs.rows K-Ord.cmp rows.new) (specs.make K-Ord.cmp (specs.rows K-Ord.cmp rows.old) (key, row))
+    }
+{
+    match row {
+        Some(row) => rows.insert(key, row),
+        None => rows.remove(&key),
+    }
+}
+
+/// Only the last change to each row, in the order they were made. Each comes with its row's key.
+/// They make the same board as all of them.
+pub fn last_of_each<K: Ord + Drop, C: Drop>(changes: Vec<(K, C)>) -> Vec<C>
+    ensures { result ≡ specs.contents (specs.last_of_each K-Ord.cmp changes) }
+{
+    let mut left = changes;
+    let mut seen = BTreeSet::new();
+    let mut last = Vec::new();
+    'left: while let Some((key, change)) = left.pop() {
+        if seen.insert(key) {
+            last.push(change);
+        }
+    }
+    last.reverse();
+    last
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_last_change_to_each_row_stays() {
+        let changes = vec![("a", 1), ("b", 2), ("a", 3), ("c", 4), ("b", 5)];
+        assert_eq!(last_of_each(changes), vec![3, 4, 5]);
+        assert_eq!(last_of_each(Vec::<(u8, u8)>::new()), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn a_change_gives_what_undoes_it() {
+        let mut rows = Rows::new();
+        assert_eq!(change(&mut rows, 1, Some("a")), None);
+        assert_eq!(change(&mut rows, 1, Some("b")), Some("a"));
+        assert_eq!(change(&mut rows, 1, None), Some("b"));
+        assert_eq!(change(&mut rows, 1, None), None);
+        assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn a_log_cut_anywhere_reads_up_to_its_last_whole_line() {
+        let first = Value::Text("one\ntwo é".to_string());
+        let second = Value::Array(vec![Value::Int(-7), Value::Null]);
+        let (a, b) = (line(&first), line(&second));
+        let whole = format!("{a}{b}");
+        for cut in 0..whole.len() + 1 {
+            let reading = read(&whole.as_bytes()[..cut]);
+            let mut expected = Vec::new();
+            if cut >= a.len() {
+                expected.push((first.clone(), a.len()));
+            }
+            if cut >= whole.len() {
+                expected.push((second.clone(), whole.len()));
+            }
+            assert_eq!((reading.transactions, reading.problem), (expected, None));
+        }
+    }
+
+    #[test]
+    fn a_line_it_cant_read_is_reported() {
+        let reading = read(b"1\n{\n2\n");
+        assert_eq!(reading.transactions, vec![(Value::Int(1), 2)]);
+        assert!(reading.problem.is_some());
+        assert_eq!(read(b"\xff\n").problem, Some("not text".to_string()));
+    }
+}

@@ -1,7 +1,7 @@
 //! One transaction: every change to a board, with OpenBoard's rules. A failed edit may leave some of
 //! its changes behind, so the whole transaction is undone unless all of it succeeded.
 
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::fs::File;
 use std::io::Read;
 
@@ -103,15 +103,12 @@ impl<'a> Tx<'a> {
     /// The changes made, with only the last one to each row: rows don't depend on one another, so
     /// that gives the same state.
     pub fn finish(self) -> Vec<Op> {
-        let mut seen: BTreeSet<(Table, String)> = BTreeSet::new();
-        let mut last = Vec::new();
-        for op in self.done.into_iter().rev() {
-            if seen.insert(op.key()) {
-                last.push(op);
-            }
+        let mut changes = Vec::new();
+        for op in self.done {
+            let (table, id) = op.key();
+            changes.push(((table.name(), id), op));
         }
-        last.reverse();
-        last
+        journal::last_of_each(changes)
     }
 
     // Projects

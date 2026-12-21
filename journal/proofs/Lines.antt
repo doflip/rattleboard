@@ -1,0 +1,214 @@
+-- A transaction's text is one line of UTF-8, so the log's lines can be told apart and read.
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Numbers.Decimal use is_numeral
+from Rattle.core.specs.Lemmas.Text.Utf8 use encode_ascii, utf8_append, utf8_before, utf8_empty, utf8_encode
+from Rattle.core.specs.Numbers.Decimal use AreDigits, of_integer, of_natural
+from Rattle.core.specs.Text.Utf8 use AreScalars, IsUtf8, encode, encode_all
+from Rattle.journal.specs.Text use AllFit, OneLine, lines
+from Rattle.json.specs use Fits, escape, escaped, fields_from, items_from, next, quoted, run, written
+from Rattle.json.specs.Reading use AllFit as ItemsFit, FieldsFit
+from Rattle.json.specs.Written use field_of
+from Rattle.json.types use
+    Array, Bool as Boolean, Int, MAX_NESTING, Null, Number, Object, Start, Text, Value, Value-list, Value-list-cons,
+    Value-list-nil, Value-Object-pair-list, Value-Object-pair-list-cons, Value-Object-pair-list-nil,
+    Value-Object-pair-make, reader-Stage
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, false, inl, inr, length, ltb, pos, refl, take, true, ℕ, ℤ, ⊤, ◌&&◌, ◌++◌, ◌+◌,
+    ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from RattleIntegers.Integer use negsuc
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Lines
+
+pub one-append : (xs ys : List ℕ) → OneLine xs → OneLine ys → OneLine (xs ++ ys)
+one-append [] _ _ two = two
+one-append (_ ∷ xs) ys (first, rest) two = (first, one-append xs ys rest two)
+
+pub one-take : (n : ℕ) (xs ys : List ℕ) → n ≤ length xs → OneLine xs → OneLine (take n (xs ++ ys))
+one-take zero _ _ _ _ = tt
+one-take (suc n) [] _ less _ = absurd omega
+one-take (suc n) (_ ∷ xs) ys less (first, rest) = (first, one-take n xs ys omega rest)
+
+-- A line ends in one place only.
+pub split-once : (one two after later : List ℕ) → OneLine one → OneLine two
+    → one ++ 10 ∷ after ≡ two ++ 10 ∷ later
+    → (one ≡ two) × (after ≡ later)
+split-once [] [] _ _ _ _ same = (refl, cc)
+split-once [] (byte ∷ two) _ _ _ (not, _) same = absurd (not cc)
+split-once (byte ∷ one) [] _ _ (not, _) _ same = absurd (not cc)
+split-once (x ∷ one) (y ∷ two) after later (_, first) (_, second) same =
+    let (are, rest) = split-once one two after later first second cc in (cc only (are, same), rest)
+
+pub never-ends : (text line after : List ℕ) → OneLine text → text ≢ line ++ 10 ∷ after
+never-ends [] [] _ _ same = absurd cc
+never-ends [] (_ ∷ _) _ _ same = absurd cc
+never-ends (byte ∷ text) [] _ (not, _) same = not cc
+never-ends (_ ∷ text) (_ ∷ line) after (_, rest) same = never-ends text line after rest cc
+
+-- ---- What is one line of UTF-8
+
+abbrev pub Good : List ℕ → Type 0
+Good text = OneLine text × IsUtf8 text
+
+good-append : (xs ys : List ℕ) → Good xs → Good ys → Good (xs ++ ys)
+good-append xs ys one two = (one-append xs ys one.0 two.0, utf8_append one.1 two.1)
+
+good-nil : Good []
+good-nil = (tt, utf8_empty)
+
+-- An ASCII byte in front.
+before : (byte : ℕ) (rest : List ℕ) → byte < 128 → byte ≢ 10 → Good rest → Good (byte ∷ rest)
+before byte rest small not good =
+    ((not, good.0), utf8_before byte rest (inl omega, ap (λ it. it ++ rest) (sym (encode_ascii small))) good.1)
+
+-- Printable, as all that JSON puts around its texts is.
+abbrev is_printable : List ℕ → Bool
+is_printable [] = true
+is_printable (byte ∷ rest) = (ltb 31 byte && ltb byte 128) && is_printable rest
+
+printable : (text : List ℕ) → is_printable text ≡ true → Good text
+printable [] _ = good-nil
+printable (byte ∷ rest) is =
+    let (above, below, others) : (31 < byte) × (byte < 128) × (is_printable rest ≡ true) =
+      (grind only is, grind only is, grind_qf only is) in
+    before byte rest below (λ same. absurd (omega only (above, same))) (printable rest others)
+
+digits-good : (text : List ℕ) → AreDigits text → Good text
+digits-good [] _ = good-nil
+digits-good (byte ∷ rest) (is, others) = before byte rest omega (λ same. absurd omega) (digits-good rest others)
+
+integer-good : (number : ℤ) → Good (of_integer number)
+integer-good (pos n) = digits-good (of_natural n) (is_numeral n).1
+integer-good (negsuc n) =
+    before 45 (of_natural (suc n)) omega (λ same. absurd omega) (digits-good (of_natural (suc n)) (is_numeral (suc n)).1)
+
+stuck : (stage : reader-Stage) → next stage 10 ≡ None
+stuck stage = grind
+
+number-one : (stage end : reader-Stage) (text : List ℕ) → run stage text ≡ (end, []) → OneLine text
+number-one _ _ [] _ = tt
+number-one stage end (byte ∷ rest) ran = go (λ on. number-one on end rest) (next stage byte) refl
+  where
+    go : ((on : reader-Stage) → run on rest ≡ (end, []) → OneLine rest) → (found : Option reader-Stage)
+        → next stage byte ≡ found
+        → OneLine (byte ∷ rest)
+    go _ None is = absurd (cc only (rw is at ran))
+    go later (Some on) is =
+        ((λ same. cc only (is, stuck stage, ap (next stage) same)), later on (rw is at ran))
+
+-- ---- Strings
+
+escaped-append : (xs ys : List ℕ) → escaped (xs ++ ys) ≡ escaped xs ++ escaped ys
+escaped-append [] _ = refl
+escaped-append (x ∷ xs) ys = simp (escaped-append xs ys, append_assoc)
+
+escape-high : (byte : ℕ) → 128 ≤ byte → escape byte ≡ [ byte ]
+escape-high byte high = grind
+
+escape-low : (byte : ℕ) → byte < 128 → is_printable (escape byte) ≡ true
+escape-low byte low = grind
+
+wide-one : (c : ℕ) → 128 ≤ c → OneLine (encode c)
+wide-one c high = grind
+
+character-good : (c : ℕ) → (c < 128) ⊎ (128 ≤ c) → IsUtf8 (encode c) → Good (escaped (encode c))
+character-good c (inl low) _ =
+    subst (λ it. Good (escaped it)) (sym (encode_ascii low))
+      (subst Good (sym (append-nil (escape c))) (printable (escape c) (escape-low c low)))
+character-good c (inr high) valid =
+    let same : escaped (encode c) ≡ encode c = grind (escape-high) in
+    subst Good (sym same) (wide-one c high, valid)
+
+characters-good : (characters : List ℕ) → AreScalars characters → Good (escaped (encode_all characters))
+characters-good [] _ = good-nil
+characters-good (c ∷ rest) (is, others) =
+    subst Good (sym (escaped-append (encode c) (encode_all rest)))
+      (good-append (escaped (encode c)) (escaped (encode_all rest)) (character-good c omega (utf8_encode c is))
+        (characters-good rest others))
+
+escaped-good : (text : List ℕ) → IsUtf8 text → Good (escaped text)
+escaped-good text (characters, are, same) =
+    subst (λ it. Good (escaped it)) (sym same) (characters-good characters are)
+
+quoted-good : (text : List ℕ) → IsUtf8 text → Good (quoted text)
+quoted-good text valid =
+    before 34 (escaped text ++ [ 34 ]) omega (λ same. absurd omega)
+      (good-append (escaped text) [ 34 ] (escaped-good text valid) (printable [ 34 ] refl))
+
+-- ---- Values
+
+comma : (rest : List ℕ) → Good rest → Good (44 ∷ rest)
+comma rest = before 44 rest omega λ same. absurd omega
+
+field-good : (name : List ℕ) (value : Value) → IsUtf8 name → Good (written None value)
+    → Good (field_of None (Value-Object-pair-make name value))
+field-good name value valid good =
+    subst Good (sym (append_assoc (quoted name) [ 58 ] (written None value)))
+      (good-append (quoted name) (58 ∷ written None value) (quoted-good name valid)
+        (before 58 (written None value) omega (λ same. absurd omega) good))
+
+mutual
+  pub written-good : (it : Value) (room : ℕ) → Fits room it → Good (written None it)
+  written-good Null _ _ = printable _ refl
+  written-good (Boolean true) _ _ = printable _ refl
+  written-good (Boolean false) _ _ =
+      printable _ refl
+  written-good (Int number) _ _ = integer-good number
+  written-good (Number text) _ (valid, stage, ran, _, _) = (number-one Start stage text ran, valid)
+  written-good (Text text) _ valid = quoted-good text valid
+  written-good (Array _) zero fits = absurd fits
+  written-good (Array items) (suc room) fits =
+      before 91 (items_from None true items) omega (λ same. absurd omega) (items-good items true room fits)
+  written-good (Object _) zero fits = absurd fits
+  written-good (Object fields) (suc room) fits =
+      before 123 (fields_from None true fields) omega (λ same. absurd omega) (fields-good fields true room fits)
+
+  items-good : (items : Value-list) (first : Bool) (room : ℕ) → ItemsFit room items → Good (items_from None first items)
+  items-good Value-list-nil true _ _ = printable [ 93 ] refl
+  items-good Value-list-nil false _ _ = printable [ 93 ] refl
+  items-good (Value-list-cons item rest) true room (fits, others) =
+      good-append (written None item) (items_from None false rest) (written-good item room fits)
+        (items-good rest false room others)
+  items-good (Value-list-cons item rest) false room (fits, others) =
+      comma (written None item ++ items_from None false rest)
+        (good-append (written None item) (items_from None false rest) (written-good item room fits)
+          (items-good rest false room others))
+
+  fields-good : (fields : Value-Object-pair-list) (first : Bool) (room : ℕ) → FieldsFit room fields
+      → Good (fields_from None first fields)
+  fields-good Value-Object-pair-list-nil true _ _ = printable [ 125 ] refl
+  fields-good Value-Object-pair-list-nil false _ _ = printable [ 125 ] refl
+  fields-good (Value-Object-pair-list-cons (Value-Object-pair-make name value) rest) true room ((valid, fits), others) =
+      good-append (field_of None (Value-Object-pair-make name value)) (fields_from None false rest)
+        (field-good name value valid (written-good value room fits)) (fields-good rest false room others)
+  fields-good (Value-Object-pair-list-cons (Value-Object-pair-make name value) rest) false room ((valid, fits), others) =
+      comma (field_of None (Value-Object-pair-make name value) ++ fields_from None false rest)
+        (good-append (field_of None (Value-Object-pair-make name value)) (fields_from None false rest)
+          (field-good name value valid (written-good value room fits)) (fields-good rest false room others))
+
+-- ---- What the first line of a log is
+
+-- `left` is what the first line of its text is read as, and then the rest.
+abbrev pub Starts : (left : List Value) (unfinished line after : List ℕ) → Type 0
+Starts left unfinished line after =
+    (first : Value) × (others : List Value) × (left ≡ first ∷ others) × Fits MAX_NESTING first × AllFit others
+    × (line ≡ written None first) × (after ≡ lines others ++ unfinished)
+
+pub first-line : (left : List Value) (unfinished line after : List ℕ) → AllFit left → OneLine unfinished → OneLine line
+    → lines left ++ unfinished ≡ line ++ 10 ∷ after
+    → Starts left unfinished line after
+first-line [] unfinished line after _ one _ same = absurd (never-ends unfinished line after one same)
+first-line (first ∷ others) unfinished line after (fits, fit) _ one same =
+    let whole : written None first ++ 10 ∷ (lines others ++ unfinished) ≡ line ++ 10 ∷ after =
+      grind only (append_assoc, same) in
+    let (is, rest) =
+      split-once (written None first) line (lines others ++ unfinished) after
+        (written-good first MAX_NESTING fits).0 one whole in
+    (first, others, refl, fits, fit, sym is, sym rest)
+
+pub no-line : (left : List Value) (unfinished : List ℕ) → OneLine (lines left ++ unfinished) → left ≡ []
+no-line [] _ _ = refl
+no-line (first ∷ others) unfinished one =
+    absurd (never-ends (lines (first ∷ others) ++ unfinished) (written None first) (lines others ++ unfinished) one
+      (grind only (append_assoc)))

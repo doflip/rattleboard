@@ -59,6 +59,12 @@ A proved crate can't depend on an unproved one, so the rules worth proving go in
    so it can always be written and read again (`read_written_read`). Not proved: that reading ends, what the reader does
    with JSON that the writer wouldn't write, the error messages, and the step between JSON values and the board's types
    (`json_record!` in `core/src/json.rt`). Tests and comparisons with OpenBoard cover those.
-
-Next:
-4. **Log replay:** replaying the log reproduces the snapshot.
+4. **Log replay: done**, in `journal/`. After any number of writes, crashes and snapshots, the log holds the board that
+   its finished writes made (`log-holds` in `proofs/History.antt`, by the rules in `specs/File.antt`), and `read` gives
+   exactly the finished transactions of such a file. In `proofs/Boards.antt`: keeping only the last change to each row
+   makes the same board (`last-replays`), undoing a transaction's changes, the last one first, gives the board from
+   before it (`undone`), and replaying a snapshot of a table gives its rows (`snapshot-replays`). `core/` changes every
+   table but `meta`, which is a single row, through `journal::change`. Taken as given: a write that a crash cuts short
+   leaves the start of its line and nothing else, and replacing the file is one step. Not proved: that `core/` calls
+   these as the rules assume (the order in `Tx`, and `State::snapshot` over all the tables), the step between a
+   transaction's JSON and its changes, the file calls and the lock, and that reading ends.

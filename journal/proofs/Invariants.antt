@@ -1,0 +1,30 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.journal.crate.given use last_of_each-given, read-given, split_line-given
+from Rattle.journal.specs use AllFit, OneLine, contents, is_changed, last_of_each as last_of, lines, placed
+from Rattle.json.types use Value
+from Rattle.std.specs.Collections.BTree use has
+from std.List use reverse
+from RattleGenerated.Prelude use List, length, take, ℕ, ◌++◌, ◌-◌, ◌≡◌, ◌≤◌
+
+abbrev pub split_line {𝓁} : split_line-given {𝓁, _}
+split_line = record {
+  loop-len = λ now. (now.len ≤ length now.text.now) × OneLine (take now.len now.text.now);
+}
+
+abbrev pub read {𝓁} : read-given {𝓁, _}
+read = record {
+  loop-rest = λ now. (all : List Value) (unfinished : List ℕ) → AllFit all → OneLine unfinished
+    → now.text.now ≡ lines all ++ unfinished
+    → (left : List Value) × AllFit left × (now.rest.now ≡ lines left ++ unfinished)
+      × (length now.rest.now ≤ length now.text.now)
+      × (now.transactions ++ placed (length now.text.now - length now.rest.now) left ≡ placed 0 all);
+}
+
+abbrev pub last_of_each {𝓁} : (g : _) → last_of_each-given {𝓁, _} g
+last_of_each g = record {
+  left = λ now. (seen : List (g.K.Value × g.C.Value)) × (now.args.changes ≡ now.left ++ seen)
+    × (reverse now.last ≡ contents (last_of g.K-Ord.cmp seen))
+    × ((key : g.K.Value) → has (g.K-Ord.cmp key) now.seen ≡ is_changed g.K-Ord.cmp key seen);
+}

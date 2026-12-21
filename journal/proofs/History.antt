@@ -1,0 +1,51 @@
+-- Whatever writes, crashes and snapshots a log has been through, it holds the board that people were told.
+from Rattle.core.specs.Traits.Cmp use IsTotalOrder, Ordering
+from Rattle.journal.crate.proofs.Boards use replay-same
+from Rattle.journal.crate.proofs.Lines use one-append, one-take, written-good
+from Rattle.journal.specs.Board use Board, Change, Same, empty, replay
+from Rattle.journal.specs.File use Allowed, File, Step, after, board_of, crash, run, snapshot, told, write
+from Rattle.journal.specs.Text use AllFit, OneLine, line, lines
+from Rattle.json.specs use Fits, written
+from Rattle.json.types use MAX_NESTING, Value
+from RattleGenerated.Prelude use List, None, [], length, refl, take, ℕ, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use length-append
+from std.Path use ap, subst, sym, ◌∙◌
+
+fit-append : (xs : List Value) (last : Value) → AllFit xs → Fits MAX_NESTING last → AllFit (xs ++ [ last ])
+fit-append [] _ _ fits = (fits, tt)
+fit-append (_ ∷ xs) last (first, rest) fits = (first, fit-append xs last rest fits)
+
+mod _ {K R : Type 0} {cmp : K → K → Ordering} (changes : Value → List (Change K R)) where
+  board-append : (xs : List Value) (last : Value) (board : Board K R)
+      → board_of cmp changes (xs ++ [ last ]) board ≡ replay cmp (board_of cmp changes xs board) (changes last)
+  board-append [] _ _ = refl
+  board-append (first ∷ xs) last board = board-append xs last (replay cmp board (changes first))
+
+  -- The three things that `read` needs of a file, and that it holds `board`.
+  abbrev pub Holds : File → Board K R → Type 0
+  Holds file board =
+      AllFit file.whole × OneLine file.unfinished × Same (board_of cmp changes file.whole empty) board
+
+  pub holds : (steps : List Step) (file : File) (board : Board K R) → Holds file board
+      → Allowed cmp changes board steps
+      → Holds (run file steps) (told cmp changes board steps)
+  holds [] _ _ now _ = now
+  holds (write transaction ∷ rest) file board (fit, _, same) (fits, allowed) =
+      let made : Same (board_of cmp changes (file.whole ++ [ transaction ]) empty) (replay cmp board (changes transaction)) =
+        λ key. ap (λ it. it key) (board-append file.whole transaction empty)
+          ∙ replay-same (board_of cmp changes file.whole empty) board (changes transaction) same key in
+      holds rest (after file (write transaction)) (replay cmp board (changes transaction))
+        (fit-append file.whole transaction fit fits, tt, made) allowed
+  holds (crash transaction count ∷ rest) file board (fit, _, same) (fits, part, allowed) =
+      let short : count ≤ length (written None transaction) =
+        omega only (part, length-append (written None transaction) [ 10 ]) in
+      holds rest (after file (crash transaction count)) board
+        (fit, one-take count (written None transaction) [ 10 ] short (written-good transaction MAX_NESTING fits).0, same)
+        allowed
+  holds (snapshot transaction ∷ rest) file board _ (fits, same, allowed) =
+      holds rest (after file (snapshot transaction)) board ((fits, tt), tt, same) allowed
+
+  -- From a new file on. With what `read` promises, this is that nothing which was written is lost or changed.
+  pub log-holds : (steps : List Step) → Allowed cmp changes empty steps
+      → Holds (run (record { whole = []; unfinished = [] }) steps) (told cmp changes empty steps)
+  log-holds steps = holds steps (record { whole = []; unfinished = [] }) empty (tt, tt, λ _. refl)

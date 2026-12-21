@@ -1,0 +1,53 @@
+-- How the log comes about, after its first line. A write cuts what isn't a whole line and adds its own.
+-- A crash leaves any part of that line. A snapshot takes the place of the file, in one step.
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.journal.specs.Board use Board, Change, Same, empty, replay
+from Rattle.journal.specs.Text use AllFit, line, lines
+from Rattle.json.specs use Fits
+from Rattle.json.types use MAX_NESTING, Value
+from RattleGenerated.Prelude use List, [], length, take, ℕ, ⊤, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌
+
+pub data Step : Type 0 where
+  write : (transaction : Value) → Step
+  crash : (transaction : Value) (written : ℕ) → Step
+  snapshot : (transaction : Value) → Step
+
+-- `whole` is the transactions whose lines are whole, and `unfinished` is what follows them.
+pub record File : Type 0 where
+  pub whole : List Value
+  pub unfinished : List ℕ
+
+abbrev pub text : File → List ℕ
+text file = lines file.whole ++ file.unfinished
+
+abbrev pub after : File → Step → File
+after file (write transaction) = record { whole = file.whole ++ [ transaction ]; unfinished = [] }
+after file (crash transaction written) = record { whole = file.whole; unfinished = take written (line transaction) }
+after file (snapshot transaction) = record { whole = [ transaction ]; unfinished = [] }
+
+abbrev pub run : File → List Step → File
+run file [] = file
+run file (first ∷ rest) = run (after file first) rest
+
+mod _ {K R : Type 0} (cmp : K → K → Ordering) (changes : Value → List (Change K R)) where
+  -- The board of some transactions.
+  abbrev pub board_of : List Value → Board K R → Board K R
+  board_of [] board = board
+  board_of (first ∷ rest) board = board_of rest (replay cmp board (changes first))
+
+  -- What people were told: a write that finished counts, and nothing else changes the board.
+  abbrev pub told : Board K R → List Step → Board K R
+  told board [] = board
+  told board (write transaction ∷ rest) = told (replay cmp board (changes transaction)) rest
+  told board (crash _ _ ∷ rest) = told board rest
+  told board (snapshot _ ∷ rest) = told board rest
+
+  -- A crash leaves less than the whole line, and a snapshot is of the board at that time.
+  abbrev pub Allowed : Board K R → List Step → Type 0
+  Allowed _ [] = ⊤
+  Allowed board (write transaction ∷ rest) =
+      Fits MAX_NESTING transaction × Allowed (replay cmp board (changes transaction)) rest
+  Allowed board (crash transaction written ∷ rest) =
+      Fits MAX_NESTING transaction × (written < length (line transaction)) × Allowed board rest
+  Allowed board (snapshot transaction ∷ rest) =
+      Fits MAX_NESTING transaction × Same (replay cmp empty (changes transaction)) board × Allowed board rest

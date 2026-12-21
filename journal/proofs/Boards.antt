@@ -1,0 +1,133 @@
+-- What changes make of a board.
+from Rattle.core.specs.Lemmas.Traits.Cmp use less_of_at_most
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, IsTotalOrder, Less, Ordering, is_eq
+from Rattle.journal.specs.Board use Board, Change, Same, is_changed, last_of_each, empty, make, puts, replay, rows, undoing
+from Rattle.std.specs.Collections.BTree use Ascends, BTreeMap, Each, lookup
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, false, refl, true, ◌++◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌
+from std.Path use ap, sym, ◌∙◌
+
+mod _ {K R : Type 0} {cmp : K → K → Ordering} where
+  pub make-same : (one two : Board K R) (change : Change K R) → Same one two → Same (make cmp one change) (make cmp two change)
+  make-same one two change same key = ap (cond (is_eq (cmp key change.0)) change.1) (same key)
+
+  pub replay-same : (one two : Board K R) (changes : List (Change K R)) → Same one two
+      → Same (replay cmp one changes) (replay cmp two changes)
+  replay-same one two [] same = same
+  replay-same one two (first ∷ rest) same =
+      replay-same (make cmp one first) (make cmp two first) rest (make-same one two first same)
+
+  pub replay-append : (board : Board K R) (xs ys : List (Change K R))
+      → replay cmp board (xs ++ ys) ≡ replay cmp (replay cmp board xs) ys
+  replay-append board [] ys = refl
+  replay-append board (first ∷ xs) ys = replay-append (make cmp board first) xs ys
+
+  mod _ (order : IsTotalOrder cmp) where
+    -- Rows whose keys tie are one row.
+    tie : (key other sought : K) → is_eq (cmp key other) ≡ true → is_eq (cmp key sought) ≡ is_eq (cmp other sought)
+    tie key other sought is = grind_qf only (is, order.congr key other sought)
+
+    self : (key : K) → is_eq (cmp key key) ≡ true
+    self key = grind_qf only (order.antisymm key key)
+
+    back : (key other : K) → is_eq (cmp key other) ≡ is_eq (cmp other key)
+    back key other = grind_qf only (order.antisymm key other)
+
+    changed-tie : {C : Type 0} (key other : K) (changes : List (K × C)) → is_eq (cmp key other) ≡ true
+        → is_changed cmp key changes ≡ is_changed cmp other changes
+    changed-tie key other [] is = refl
+    changed-tie key other (first ∷ rest) is =
+        grind_qf only (tie key other first.0 is, changed-tie key other rest is)
+
+    -- Boards that differ only where a change is coming end up the same.
+    pub overwritten : (one two : Board K R) (changes : List (Change K R))
+        → ((key : K) → is_changed cmp key changes ≡ false → one key ≡ two key)
+        → Same (replay cmp one changes) (replay cmp two changes)
+    overwritten one two [] same = λ key. same key refl
+    overwritten one two (first ∷ rest) same =
+        overwritten (make cmp one first) (make cmp two first) rest λ key unchanged.
+          grind_qf only (unchanged, same key)
+
+    pub last-replays : (board : Board K R) (changes : List (Change K R))
+        → Same (replay cmp board (last_of_each cmp changes)) (replay cmp board changes)
+    last-replays board [] _ = refl
+    last-replays board (first ∷ rest) key =
+        go (is_changed cmp first.0 rest) refl (last-replays board rest key) (last-replays (make cmp board first) rest key)
+      where
+        go : (later : Bool) → is_changed cmp first.0 rest ≡ later
+            → replay cmp board (last_of_each cmp rest) key ≡ replay cmp board rest key
+            → replay cmp (make cmp board first) (last_of_each cmp rest) key
+              ≡ replay cmp (make cmp board first) rest key
+            → replay cmp board (last_of_each cmp (first ∷ rest)) key ≡ replay cmp (make cmp board first) rest key
+        go true is without _ =
+            rw is
+              (without
+                ∙ overwritten board (make cmp board first) rest
+                    (λ other unchanged. grind_qf only (is, unchanged, changed-tie other first.0 rest)) key)
+        go false is _ kept = rw is kept
+
+    -- Keys that tie have one row.
+    abbrev pub Respects : Board K R → Type 0
+    Respects board = (key other : K) → is_eq (cmp key other) ≡ true → board key ≡ board other
+
+    pub empty-respects : Respects empty
+    empty-respects _ _ _ = refl
+
+    pub make-respects : (board : Board K R) (change : Change K R) → Respects board → Respects (make cmp board change)
+    make-respects board change respects key other is =
+        grind_qf only (is, tie key other change.0, respects key other)
+
+    -- Undoing a transaction's changes, the last one first, gives the board from before it.
+    pub undone : (board : Board K R) (changes : List (Change K R)) → Respects board
+        → Same (replay cmp (replay cmp board changes) (undoing cmp board changes)) board
+    undone board [] _ _ = refl
+    undone board (first ∷ rest) respects key =
+        let later = undone (make cmp board first) rest (make-respects board first respects) in
+        let all = replay cmp (make cmp board first) rest in
+        let back = undoing cmp (make cmp board first) rest in
+        ap (λ it. it key) (replay-append all back [ (first.0, board first.0) ])
+        ∙ make-same (replay cmp all back) (make cmp board first) (first.0, board first.0) later key
+        ∙ grind_qf only (respects key first.0)
+
+    -- ---- Rows in a `BTreeMap`
+
+    before_all : (sought key : K) (list : List (K × R)) → cmp sought key ≢ Greater
+        → Each (λ (it : K × R). cmp key it.0 ≡ Less) list
+        → lookup (cmp sought) list ≡ None
+    before_all _ _ [] _ _ = refl
+    before_all sought key (first ∷ _) at_most above =
+        rw (less_of_at_most order sought key first.0 at_most above.0) refl
+
+    or_else : Option R → Option R → Option R
+    or_else None other = other
+    or_else (Some row) _ = Some row
+
+    puts-over : (board : Board K R) (list : List (K × R)) → Ascends cmp list → (key : K)
+        → replay cmp board (puts list) key ≡ or_else (lookup (cmp key) list) (board key)
+    unfolding or_else
+    puts-over board [] _ key = refl
+    puts-over board (first ∷ rest) ascends key =
+        puts-over (make cmp board (first.0, Some first.1)) rest ascends.1 key
+        ∙ by_place (cmp key first.0) refl
+      where
+        by_place : (place : Ordering) → cmp key first.0 ≡ place
+            → or_else (lookup (cmp key) rest) (make cmp board (first.0, Some first.1) key)
+              ≡ or_else (lookup (cmp key) (first ∷ rest)) (board key)
+        by_place Less is = rw (is, before_all key first.0 rest (λ same. absurd (cc only (is, same))) ascends.0) refl
+        by_place Equal is = rw (is, before_all key first.0 rest (λ same. absurd (cc only (is, same))) ascends.0) refl
+        by_place Greater is = rw is refl
+
+    -- A snapshot puts each row there is, and that alone makes the board.
+    pub snapshot-replays : (map : BTreeMap K R) → Ascends cmp map → Same (replay cmp empty (puts map)) (rows cmp map)
+    unfolding or_else
+    snapshot-replays map ascends key = puts-over empty map ascends key ∙ whole (lookup (cmp key) map)
+      where
+        whole : (row : Option R) → or_else row None ≡ row
+        whole None = refl
+        whole (Some _) = refl
+
+    -- A table's rows are such a board.
+    pub rows-respects : (map : BTreeMap K R) → Respects (rows cmp map)
+    rows-respects [] _ _ _ = refl
+    rows-respects (first ∷ rest) key other is =
+        grind_qf only (is, order.congr key other first.0, rows-respects rest key other is)

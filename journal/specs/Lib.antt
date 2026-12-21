@@ -1,0 +1,7 @@
+-- `Text` has the lines of the log, `Board` what changes make, and `File` how the file comes about.
+pub mod Text
+pub mod Board
+pub mod File
+
+pub from Rattle.journal.specs.Text use AllFit, OneLine, line, lines, placed
+pub from Rattle.journal.specs.Board use Same, contents, is_changed, last_of_each, make, rows

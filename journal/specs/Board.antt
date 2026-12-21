@@ -1,0 +1,52 @@
+-- A board is a row, or nothing, for each key: a table and an id.
+from Rattle.core.specs.Traits.Cmp use Ordering, is_eq
+from Rattle.std.specs.Collections.BTree use BTreeMap, lookup
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, false, ℕ, ◌++◌, ◌||◌, ◌∷◌, ◌≡◌
+
+mod _ {K : Type 0} (cmp : K → K → Ordering) where
+  abbrev pub is_changed : {C : Type 0} → K → List (K × C) → Bool
+  is_changed _ [] = false
+  is_changed key (first ∷ rest) = is_eq (cmp key first.0) || is_changed key rest
+
+  -- Without the changes that a later one to the same row makes pointless.
+  abbrev pub last_of_each : {C : Type 0} → List (K × C) → List (K × C)
+  last_of_each [] = []
+  last_of_each (first ∷ rest) = cond (is_changed first.0 rest) [] [ first ] ++ last_of_each rest
+
+abbrev pub contents : {K C : Type 0} → List (K × C) → List C
+contents [] = []
+contents (first ∷ rest) = first.1 ∷ contents rest
+
+abbrev pub Board : (K R : Type 0) → Type 0
+Board K R = K → Option R
+
+abbrev pub empty : {K R : Type 0} → Board K R
+empty _ = None
+
+-- A change puts a row at a key, or deletes the one there.
+abbrev pub Change : (K R : Type 0) → Type 0
+Change K R = K × Option R
+
+mod _ {K R : Type 0} (cmp : K → K → Ordering) where
+  abbrev pub make : Board K R → Change K R → Board K R
+  make board change key = cond (is_eq (cmp key change.0)) change.1 (board key)
+
+  abbrev pub replay : Board K R → List (Change K R) → Board K R
+  replay board [] = board
+  replay board (first ∷ rest) = replay (make board first) rest
+
+  -- What undoes each change, the last one first.
+  abbrev pub undoing : Board K R → List (Change K R) → List (Change K R)
+  undoing _ [] = []
+  undoing board (first ∷ rest) = undoing (make board first) rest ++ [ (first.0, board first.0) ]
+
+-- The rows in a table, and the changes that put them there.
+abbrev pub rows : {K R : Type 0} → (cmp : K → K → Ordering) → BTreeMap K R → Board K R
+rows cmp map key = lookup (cmp key) map
+
+abbrev pub puts : {K R : Type 0} → List (K × R) → List (Change K R)
+puts [] = []
+puts (first ∷ rest) = (first.0, Some first.1) ∷ puts rest
+
+abbrev pub Same : {K R : Type 0} → Board K R → Board K R → Type 0
+Same {K} one two = (key : K) → one key ≡ two key
