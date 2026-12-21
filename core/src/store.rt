@@ -1,0 +1,322 @@
+//! A board on disk, shared by every process that opens it.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::edit::{Tx, new_id, random_hex};
+use crate::error::CoreError;
+use crate::file::{Lock, LogFile};
+use crate::state::State;
+
+/// A path that keeps the board in memory only, for tests.
+pub const IN_MEMORY: &str = ":memory:";
+
+pub struct Store {
+    /// `None` for a board in memory.
+    file: Option<LogFile>,
+    state: State,
+    actor: String,
+}
+
+pub fn now_millis() -> i64 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(passed) => passed.as_millis() as i64,
+        Err(_) => 0,
+    }
+}
+
+impl Store {
+    /// Opens the board at `path`, or makes an empty one there.
+    pub fn open(path: &str) -> Result<Store, CoreError> {
+        let state = State::new(random_hex(8)?);
+        if path == IN_MEMORY {
+            return Ok(Store { file: None, state, actor: String::new() });
+        }
+        let mut file = LogFile::open(path)?;
+        if !file.exists() {
+            file.lock(Lock::Exclusive)?;
+            // Another process may have made it since.
+            let made = if file.exists() { Ok(()) } else { file.replace(&state, new_id()?, now_millis()) };
+            file.unlock();
+            made?;
+        }
+        let mut store = Store { file: Some(file), state, actor: String::new() };
+        store.read()?;
+        Ok(store)
+    }
+
+    /// Who the next changes are made by, for the history.
+    pub fn set_actor(&mut self, actor: &str) {
+        self.actor = actor.trim().to_string();
+    }
+
+    /// The board as it is now, with what other processes wrote.
+    pub fn read(&mut self) -> Result<&State, CoreError> {
+        if let Some(file) = &mut self.file {
+            file.lock(Lock::Shared)?;
+            let result = file.refresh(&mut self.state);
+            file.unlock();
+            result?;
+        }
+        Ok(&self.state)
+    }
+
+    /// Runs `edit` as one transaction: when it fails, or can't be saved, nothing changes. What it reads
+    /// can't change under it, since other processes wait for it to finish.
+    pub fn write<T, F: FnOnce(&mut Tx<'_>) -> Result<T, CoreError>>(&mut self, edit: F) -> Result<T, CoreError> {
+        if let Some(file) = &mut self.file {
+            file.lock(Lock::Exclusive)?;
+        }
+        let result = self.write_locked(edit);
+        if let Some(file) = &mut self.file {
+            file.unlock();
+        }
+        result
+    }
+
+    fn write_locked<T, F: FnOnce(&mut Tx<'_>) -> Result<T, CoreError>>(&mut self, edit: F) -> Result<T, CoreError> {
+        if let Some(file) = &mut self.file {
+            file.refresh(&mut self.state)?;
+        }
+        let now = now_millis();
+        let mut tx = Tx::new(&mut self.state, &self.actor, now);
+        let value = match edit(&mut tx) {
+            Ok(value) => value,
+            Err(error) => {
+                tx.roll_back();
+                return Err(error);
+            }
+        };
+        let ops = tx.finish();
+        if let Some(file) = &mut self.file {
+            if !ops.is_empty() {
+                // After a failure the file is read again from the start, which drops these changes.
+                file.append(&ops, &self.actor, now)?;
+                if file.is_long() {
+                    // The change is saved already, so failing to shorten the log is no failure.
+                    if let Ok(generation) = new_id() {
+                        let _ = file.replace(&self.state, generation, now);
+                    }
+                }
+            }
+        }
+        Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::load::ImportMode;
+    use crate::model::{AgentSession, LinkKind, TaskItem, TaskStatus};
+    use crate::transfer::ExportFile;
+
+    /// A path for one test's board, with nothing there.
+    fn board(name: &str) -> String {
+        let folder = std::env::var("TEST_TMPDIR").unwrap_or_else(|_| "/tmp".to_string());
+        let path = format!("{folder}/rattleboard-{name}-{}/board.jsonl", random_hex(4).unwrap());
+        assert!(!std::path::Path::new(path.as_str()).exists());
+        path
+    }
+
+    /// A project's To Do lane.
+    fn todo(store: &mut Store) -> String {
+        let project = store.write(|tx| tx.create_project("Website", "")).unwrap();
+        store.read().unwrap().first_lane_with_status(&project.id, TaskStatus::Todo).unwrap().id
+    }
+
+    fn add(store: &mut Store, lane: &str, title: &str) -> TaskItem {
+        store.write(|tx| tx.create_task(lane, title, false)).unwrap()
+    }
+
+    #[test]
+    fn reading_the_file_gives_the_same_board() {
+        let path = board("replay");
+        let mut store = Store::open(&path).unwrap();
+        store.set_actor("cli");
+        let lane = todo(&mut store);
+        let first = add(&mut store, &lane, "Quote \" and\nline é");
+        let second = add(&mut store, &lane, "Second");
+        store.write(|tx| tx.claim_task(&first.id, "claude", None, false)).unwrap();
+        store.write(|tx| tx.create_item_link(&first.id, LinkKind::Blocks, Some(second.id.as_str()), None)).unwrap();
+        store.write(|tx| tx.delete_task(&second.id)).unwrap();
+        let state = store.read().unwrap().clone();
+        assert!(state.links.is_empty());
+        assert_eq!(*Store::open(&path).unwrap().read().unwrap(), state);
+    }
+
+    #[test]
+    fn a_failed_edit_changes_nothing() {
+        let path = board("undo");
+        let mut store = Store::open(&path).unwrap();
+        let lane = todo(&mut store);
+        let task = add(&mut store, &lane, "Keep");
+        let before = store.read().unwrap().clone();
+        let result = store.write(|tx| {
+            tx.create_task(&lane, "Gone", true)?;
+            tx.archive_task(&task.id)?;
+            tx.delete_project(&task.project_id)?;
+            tx.create_task(&lane, "No such lane now", true)
+        });
+        assert_eq!(result, Err(CoreError::not_found(&lane)));
+        assert_eq!(*store.read().unwrap(), before);
+        assert_eq!(*Store::open(&path).unwrap().read().unwrap(), before);
+    }
+
+    #[test]
+    fn two_sessions_cant_hold_one_task() {
+        let path = board("claims");
+        let mut one = Store::open(&path).unwrap();
+        let mut two = Store::open(&path).unwrap();
+        let lane = todo(&mut one);
+        let task = add(&mut one, &lane, "Build");
+        let held = one.write(|tx| tx.claim_task(&task.id, "claude", None, false)).unwrap();
+        assert_eq!((held.status, held.agent_session), (TaskStatus::Doing, AgentSession::Working));
+        // The same name in another process is another session.
+        let refused = two.write(|tx| tx.claim_task(&task.id, "claude", None, false));
+        assert!(refused.unwrap_err().to_string().contains("held by another claude session"));
+        assert!(two.write(|tx| tx.release_task(&task.id, Some("claude"), Some("wrong"))).is_err());
+        // With its key it is the same one.
+        let key = held.agent_claim.clone();
+        assert_eq!(two.write(|tx| tx.claim_task(&task.id, "claude", Some(key.as_str()), false)), Ok(held));
+        two.write(|tx| tx.release_task(&task.id, Some("claude"), Some(key.as_str()))).unwrap();
+        assert!(one.write(|tx| tx.claim_task(&task.id, "codex", None, false)).is_ok());
+        // Finishing the task ends the claim.
+        let done = one.write(|tx| tx.set_task_status(&task.id, TaskStatus::Done)).unwrap();
+        assert_eq!((done.agent.as_str(), done.agent_session, done.agent_claim.as_str()), ("codex", AgentSession::None, ""));
+    }
+
+    #[test]
+    fn task_numbers_are_never_reused() {
+        let mut store = Store::open(IN_MEMORY).unwrap();
+        let lane = todo(&mut store);
+        let first = add(&mut store, &lane, "One");
+        store.write(|tx| tx.delete_task(&first.id)).unwrap();
+        assert_eq!((first.number, add(&mut store, &lane, "Two").number), (1, 2));
+    }
+
+    #[test]
+    fn an_unfinished_last_line_is_ignored_and_cut() {
+        let path = board("crash");
+        let mut store = Store::open(&path).unwrap();
+        let lane = todo(&mut store);
+        add(&mut store, &lane, "Before");
+        let before = store.read().unwrap().clone();
+        let whole = std::fs::read_to_string(path.as_str()).unwrap();
+        std::fs::write(path.as_str(), format!("{whole}{{\"at\":1,\"ops\":[[\"delete\",\"lane\",\"{lane}\"]]}}")).unwrap();
+        let mut reopened = Store::open(&path).unwrap();
+        assert_eq!(*reopened.read().unwrap(), before);
+        // Shorter than the leftover, which has to go entirely.
+        reopened.write(|tx| Ok(tx.take_task_number("p"))).unwrap();
+        let after = reopened.read().unwrap().clone();
+        assert_eq!(*Store::open(&path).unwrap().read().unwrap(), after);
+        assert_eq!(*store.read().unwrap(), after);
+    }
+
+    #[test]
+    fn files_it_cant_read_are_refused_and_kept() {
+        let path = board("foreign");
+        let mut store = Store::open(&path).unwrap();
+        todo(&mut store);
+        let whole = std::fs::read_to_string(path.as_str()).unwrap();
+        for bad in ["hello\nworld\n".to_string(), String::new(), whole.replace("\"put\"", "\"pat\"")] {
+            std::fs::write(path.as_str(), bad.as_str()).unwrap();
+            assert!(matches!(Store::open(&path), Err(CoreError::Storage { .. })), "{bad}");
+            assert_eq!(std::fs::read_to_string(path.as_str()).unwrap(), bad);
+        }
+        std::fs::write(path.as_str(), "hello\nworld\n").unwrap();
+        assert!(store.write(|tx| tx.create_project("Lost", "")).is_err());
+        std::fs::write(path.as_str(), whole.as_str()).unwrap();
+        assert!(store.write(|tx| tx.create_project("Kept", "")).is_ok());
+    }
+
+    #[test]
+    fn an_older_copy_put_back_is_read_again() {
+        let path = board("restored");
+        let mut store = Store::open(&path).unwrap();
+        let lane = todo(&mut store);
+        let old = store.read().unwrap().clone();
+        let copy = std::fs::read_to_string(path.as_str()).unwrap();
+        add(&mut store, &lane, "Later");
+        std::fs::write(path.as_str(), copy.as_str()).unwrap();
+        assert_eq!(*store.read().unwrap(), old);
+        assert_eq!(add(&mut store, &lane, "Again").number, 1);
+        let state = store.read().unwrap().clone();
+        assert_eq!(*Store::open(&path).unwrap().read().unwrap(), state);
+    }
+
+    #[test]
+    fn a_long_log_becomes_a_snapshot() {
+        let path = board("compact");
+        let mut store = Store::open(&path).unwrap();
+        let mut other = Store::open(&path).unwrap();
+        let lane = todo(&mut store);
+        let task = add(&mut store, &lane, "Big");
+        for round in 0..12 {
+            let notes = format!("{round}{}", "x".repeat(200_000));
+            store.write(|tx| tx.update_task(TaskItem { notes: notes.clone(), ..task.clone() })).unwrap();
+        }
+        let size = std::fs::read_to_string(path.as_str()).unwrap().len();
+        assert!(size < 2_000_000, "{size}");
+        let state = store.read().unwrap().clone();
+        assert_eq!(*other.read().unwrap(), state);
+        assert_eq!(*Store::open(&path).unwrap().read().unwrap(), state);
+    }
+
+    #[test]
+    fn typing_makes_one_history_entry() {
+        let mut state = State::new("aaaaaaaaaaaaaaaa".to_string());
+        let mut tx = Tx::new(&mut state, "cli", 1_000);
+        let project = tx.create_project("Web", "").unwrap();
+        let lane = tx.state.lanes_of(&project.id)[1].id.clone();
+        let task = tx.create_task(&lane, "A", true).unwrap();
+        let titles = |tx: &Tx<'_>| {
+            let mut found = Vec::new();
+            for change in tx.state.history_of(&task.id) {
+                if change.field.as_str() == "title" {
+                    found.push(format!("{}>{}", change.old_value, change.new_value));
+                }
+            }
+            found.join(" ")
+        };
+        for (now, title, expected) in [
+            (2_000, "Ab", "A>Ab"),
+            (61_000, "Abc", "A>Abc"),
+            (121_000, "Abcd", "Abc>Abcd A>Abc"),
+            (122_000, "Abc", "A>Abc"),
+        ] {
+            tx.now = now;
+            tx.update_task(TaskItem { title: title.to_string(), ..task.clone() }).unwrap();
+            assert_eq!(titles(&tx), expected);
+        }
+    }
+
+    #[test]
+    fn an_export_loads_back() {
+        let mut source = Store::open(IN_MEMORY).unwrap();
+        let lane = todo(&mut source);
+        let task = add(&mut source, &lane, "Draft");
+        source.write(|tx| tx.claim_task(&task.id, "claude", None, false)).unwrap();
+        let file = ExportFile::parse(&source.read().unwrap().export(None, 5).unwrap().to_json()).unwrap();
+
+        let mut target = Store::open(IN_MEMORY).unwrap();
+        todo(&mut target);
+        let summary = target.write(|tx| tx.import(&file, ImportMode::Replace)).unwrap();
+        assert_eq!((summary.projects, summary.tasks), (1, 1));
+        let mut loaded = target.read().unwrap().export(None, 5).unwrap();
+        // A claim in a file is stale, so it comes in handed back.
+        assert_eq!(loaded.tasks[0].agent_session, AgentSession::Idle);
+        loaded.tasks[0].agent_session = AgentSession::Working;
+        assert_eq!(loaded, file);
+        assert_eq!(add(&mut target, &lane, "Next").number, 2);
+
+        // Loading over a live claim leaves the agent that holds it at work.
+        source.write(|tx| tx.import(&file, ImportMode::Merge)).unwrap();
+        assert_eq!(source.read().unwrap().task(&task.id).unwrap().agent_session, AgentSession::Working);
+
+        let mut orphaned = file.clone();
+        orphaned.tasks[0].project_id = "missing".to_string();
+        let before = target.read().unwrap().clone();
+        assert!(target.write(|tx| tx.import(&orphaned, ImportMode::Replace)).is_err());
+        assert_eq!(*target.read().unwrap(), before);
+    }
+}

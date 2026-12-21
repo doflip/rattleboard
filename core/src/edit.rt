@@ -1,0 +1,1239 @@
+//! One transaction: every change to a board, with OpenBoard's rules. A failed edit may leave some of
+//! its changes behind, so the whole transaction is undone unless all of it succeeded.
+
+use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::fs::File;
+use std::io::Read;
+
+use crate::clock::Clock;
+use crate::error::CoreError;
+use crate::json::{Json, Value};
+use crate::model::{
+    AgentSession, Cycle, DEFAULT_THEME_INTENSITY, ItemLink, Lane, LinkKind, Module, PROJECT_COLORS, Pin, PinKind,
+    Priority, Project, TaskChange, TaskItem, TaskKind, TaskLabel, TaskStatus, ThemeMode, normalize_agent,
+    normalize_claim_key, normalized_key, normalized_theme_colors, required_text, suggested_key, validate_cycle_dates,
+    validate_date,
+};
+use crate::state::{Counter, HistoryEntry, Meta, Op, Row, State, Table};
+
+const DEFAULT_LANES: [(&str, TaskStatus); 4] = [
+    ("Backlog", TaskStatus::Backlog),
+    ("To Do", TaskStatus::Todo),
+    ("In Progress", TaskStatus::Doing),
+    ("Done", TaskStatus::Done),
+];
+
+/// How long after a title or notes change the next one to the same field still counts as the same edit.
+const TEXT_EDIT_WINDOW_MS: i64 = 60_000;
+
+pub struct Tx<'a> {
+    pub state: &'a mut State,
+    /// Who is making the change, for the history.
+    pub actor: String,
+    /// When it is made, in milliseconds since 1970.
+    pub now: i64,
+    done: Vec<Op>,
+    undo: Vec<Op>,
+}
+
+/// `count` random bytes, in hex.
+pub fn random_hex(count: usize) -> Result<String, CoreError> {
+    let mut bytes = vec![0u8; count];
+    File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut bytes))
+        .map_err(|error| CoreError::Storage { message: format!("Couldn't make an id: {error}.") })?;
+    let mut text = String::new();
+    for byte in bytes {
+        text.push_str(&format!("{byte:02x}"));
+    }
+    Ok(text)
+}
+
+/// A random UUID (version 4).
+pub fn new_id() -> Result<String, CoreError> {
+    let hex = random_hex(16)?;
+    let mut id = String::new();
+    for (index, c) in hex.chars().enumerate() {
+        if matches!(index, 8 | 12 | 16 | 20) {
+            id.push('-');
+        }
+        id.push(match index {
+            12 => '4',
+            16 => match c {
+                '0' | '4' | '8' | 'c' => '8',
+                '1' | '5' | '9' | 'd' => '9',
+                '2' | '6' | 'a' | 'e' => 'a',
+                _ => 'b',
+            },
+            _ => c,
+        });
+    }
+    Ok(id)
+}
+
+impl<'a> Tx<'a> {
+    pub fn new(state: &'a mut State, actor: &str, now: i64) -> Tx<'a> {
+        Tx { state, actor: actor.to_string(), now, done: Vec::new(), undo: Vec::new() }
+    }
+
+    fn apply(&mut self, op: Op) {
+        if let Some(undo) = self.state.apply(op.clone()) {
+            self.undo.push(undo);
+            self.done.push(op);
+        }
+    }
+
+    pub fn put(&mut self, row: Row) {
+        self.apply(Op::Put(row));
+    }
+
+    pub fn delete(&mut self, table: Table, id: &str) {
+        self.apply(Op::Delete(table, id.to_string()));
+    }
+
+    /// Puts the state back as it was when the transaction began.
+    pub fn roll_back(mut self) {
+        while let Some(op) = self.undo.pop() {
+            self.state.apply(op);
+        }
+    }
+
+    /// The changes made, with only the last one to each row: rows don't depend on one another, so
+    /// that gives the same state.
+    pub fn finish(self) -> Vec<Op> {
+        let mut seen: BTreeSet<(Table, String)> = BTreeSet::new();
+        let mut last = Vec::new();
+        for op in self.done.into_iter().rev() {
+            if seen.insert(op.key()) {
+                last.push(op);
+            }
+        }
+        last.reverse();
+        last
+    }
+
+    // Projects
+
+    pub fn create_project(&mut self, name: &str, key: &str) -> Result<Project, CoreError> {
+        let name = required_text(name, "Project name")?;
+        let key = if key.trim().is_empty() {
+            self.unique_key(&suggested_key(&name), "")
+        } else {
+            let key = normalized_key(key)?;
+            self.check_key_is_free(&key, "")?;
+            key
+        };
+        let project = Project {
+            id: new_id()?,
+            name,
+            notes: String::new(),
+            archived: false,
+            sort_order: self.state.projects.values().map(|row| row.sort_order).max().unwrap_or(0).max(0) + 1,
+            created_at: self.now,
+            key,
+            icon: String::new(),
+            color: PROJECT_COLORS[self.state.projects.len() % PROJECT_COLORS.len()].to_string(),
+            theme_colors: Vec::new(),
+            theme_mode: ThemeMode::Auto,
+            theme_intensity: DEFAULT_THEME_INTENSITY,
+            theme_grain: 0,
+        };
+        self.put(Row::Project(project.clone()));
+        self.insert_default_lanes(&project.id)?;
+        Ok(project)
+    }
+
+    /// Saves name, notes, key, icon, color, and theme. Task ids follow the key.
+    pub fn update_project(&mut self, project: Project) -> Result<Project, CoreError> {
+        let name = required_text(&project.name, "Project name")?;
+        let key = normalized_key(&project.key)?;
+        let saved = self.state.project(&project.id)?;
+        self.check_key_is_free(&key, &project.id)?;
+        let updated = Project {
+            name,
+            key,
+            notes: project.notes,
+            icon: project.icon.trim().to_string(),
+            color: if project.color.trim().is_empty() { saved.color.clone() } else { project.color },
+            theme_colors: normalized_theme_colors(&project.theme_colors)?,
+            theme_mode: project.theme_mode,
+            theme_intensity: project.theme_intensity.clamp(0, 100),
+            theme_grain: project.theme_grain.clamp(0, 100),
+            ..saved
+        };
+        self.put(Row::Project(updated.clone()));
+        Ok(updated)
+    }
+
+    pub fn set_project_archived(&mut self, id: &str, archived: bool) -> Result<Project, CoreError> {
+        let project = Project { archived, ..self.state.project(id)? };
+        self.put(Row::Project(project.clone()));
+        Ok(project)
+    }
+
+    /// Moves an active project to `index` among the active projects. Archived projects keep their
+    /// place after them.
+    pub fn move_project(&mut self, id: &str, index: usize) -> Result<Vec<Project>, CoreError> {
+        if self.state.project(id)?.archived {
+            return Err(CoreError::invalid("Archived projects are not in the sidebar.".to_string()));
+        }
+        let mut active = Vec::new();
+        let mut archived = Vec::new();
+        for project in self.state.projects_in_order(true) {
+            if project.archived {
+                archived.push(project.id);
+            } else if project.id.as_str() != id {
+                active.push(project.id);
+            }
+        }
+        active.insert(index.min(active.len()), id.to_string());
+        active.extend(archived);
+        for (order, id) in active.iter().enumerate() {
+            let project = Project { sort_order: order as i64, ..self.state.project(id)? };
+            self.put(Row::Project(project));
+        }
+        Ok(self.state.projects_in_order(false))
+    }
+
+    /// Deletes the project and everything in it.
+    pub fn delete_project(&mut self, id: &str) -> Result<(), CoreError> {
+        self.state.project(id)?;
+        let tasks: Vec<String> =
+            self.state.tasks.values().filter(|row| row.project_id.as_str() == id).map(|row| row.id.clone()).collect();
+        for task in &tasks {
+            self.delete_task(task)?;
+        }
+        for pin in self.state.pins_of(id) {
+            self.delete(Table::Pin, &pin.id);
+        }
+        for row in self.state.lanes_of(id) {
+            self.delete(Table::Lane, &row.id);
+        }
+        for row in self.state.labels_of(id) {
+            self.delete(Table::Label, &row.id);
+        }
+        for row in self.state.cycles_of(id) {
+            self.delete(Table::Cycle, &row.id);
+        }
+        for row in self.state.modules_of(id) {
+            self.delete(Table::Module, &row.id);
+        }
+        self.delete(Table::Counter, id);
+        self.delete(Table::Project, id);
+        Ok(())
+    }
+
+    fn key_is_taken(&self, key: &str, project_id: &str) -> bool {
+        self.state.projects.values().any(|row| row.key.as_str() == key && row.id.as_str() != project_id)
+    }
+
+    fn check_key_is_free(&self, key: &str, project_id: &str) -> Result<(), CoreError> {
+        if self.key_is_taken(key, project_id) {
+            return Err(CoreError::invalid(format!("Another project already uses the key {key}.")));
+        }
+        Ok(())
+    }
+
+    /// `base`, or `base` with a number when another project already uses it.
+    pub fn unique_key(&self, base: &str, project_id: &str) -> String {
+        let mut candidate = base.to_string();
+        let mut suffix = 2;
+        while self.key_is_taken(&candidate, project_id) {
+            let digits = suffix.to_string();
+            candidate = base.chars().take(5usize.saturating_sub(digits.len())).collect();
+            candidate.push_str(&digits);
+            suffix += 1;
+        }
+        candidate
+    }
+
+    // Lanes
+
+    pub fn insert_default_lanes(&mut self, project_id: &str) -> Result<(), CoreError> {
+        for (order, (name, status)) in DEFAULT_LANES.iter().enumerate() {
+            let lane = Lane {
+                id: new_id()?,
+                project_id: project_id.to_string(),
+                name: name.to_string(),
+                status: *status,
+                sort_order: order as i64,
+            };
+            self.put(Row::Lane(lane));
+        }
+        Ok(())
+    }
+
+    fn set_lane_order(&mut self, ordered_ids: &[String]) -> Result<(), CoreError> {
+        for (order, id) in ordered_ids.iter().enumerate() {
+            let lane = Lane { sort_order: order as i64, ..self.state.lane(id)? };
+            self.put(Row::Lane(lane));
+        }
+        Ok(())
+    }
+
+    /// Adds a board lane. Lanes that are not Done go in front of the first Done lane.
+    pub fn create_lane(&mut self, project_id: &str, name: &str, status: TaskStatus) -> Result<Lane, CoreError> {
+        let name = required_text(name, "Lane name")?;
+        if status == TaskStatus::Backlog {
+            return Err(CoreError::invalid("A project has a single backlog.".to_string()));
+        }
+        self.state.project(project_id)?;
+        let lanes = self.state.lanes_of(project_id);
+        let position = match status {
+            TaskStatus::Done => lanes.len(),
+            _ => lanes.iter().position(|lane| lane.status == TaskStatus::Done).unwrap_or(lanes.len()),
+        };
+        let mut order: Vec<String> = lanes.into_iter().map(|lane| lane.id).collect();
+        let lane = Lane { id: new_id()?, project_id: project_id.to_string(), name, status, sort_order: 0 };
+        order.insert(position, lane.id.clone());
+        let id = lane.id.clone();
+        self.put(Row::Lane(lane));
+        self.set_lane_order(&order)?;
+        self.state.lane(&id)
+    }
+
+    pub fn rename_lane(&mut self, id: &str, name: &str) -> Result<Lane, CoreError> {
+        let name = required_text(name, "Lane name")?;
+        let lane = Lane { name, ..self.state.lane(id)? };
+        self.put(Row::Lane(lane.clone()));
+        Ok(lane)
+    }
+
+    /// Changes what a lane means (To Do, In Progress, Done) and updates every task in it.
+    pub fn set_lane_status(&mut self, id: &str, status: TaskStatus) -> Result<Lane, CoreError> {
+        let lane = self.state.lane(id)?;
+        if lane.status == TaskStatus::Backlog || status == TaskStatus::Backlog {
+            return Err(CoreError::invalid(
+                "The backlog stays the backlog. Other lanes can be To Do, In Progress, or Done.".to_string(),
+            ));
+        }
+        let lane = Lane { status, ..lane };
+        self.put(Row::Lane(lane.clone()));
+        for task_id in self.state.task_ids_in_lane(id) {
+            let task = self.state.task(&task_id)?.with_status(status, self.now);
+            self.save_task(&task);
+            self.end_claim_if_finished(&task)?;
+        }
+        Ok(lane)
+    }
+
+    /// Moves a board lane to `index` among the board lanes (the backlog is not counted).
+    pub fn move_lane(&mut self, id: &str, index: usize) -> Result<Vec<Lane>, CoreError> {
+        let lane = self.state.lane(id)?;
+        if lane.status == TaskStatus::Backlog {
+            return Err(CoreError::invalid("The backlog is not on the board.".to_string()));
+        }
+        let mut order = Vec::new();
+        let mut board = Vec::new();
+        for other in self.state.lanes_of(&lane.project_id) {
+            if other.status == TaskStatus::Backlog {
+                order.push(other.id);
+            } else if other.id.as_str() != id {
+                board.push(other.id);
+            }
+        }
+        board.insert(index.min(board.len()), id.to_string());
+        order.extend(board);
+        self.set_lane_order(&order)?;
+        Ok(self.state.lanes_of(&lane.project_id))
+    }
+
+    /// Deletes a board lane after moving its tasks to the end of `move_tasks_to`.
+    pub fn delete_lane(&mut self, id: &str, move_tasks_to: &str) -> Result<(), CoreError> {
+        let lane = self.state.lane(id)?;
+        if lane.status == TaskStatus::Backlog {
+            return Err(CoreError::invalid("The backlog can't be deleted.".to_string()));
+        }
+        let target = self.state.lane(move_tasks_to)?;
+        if target.id == lane.id || target.project_id != lane.project_id {
+            return Err(CoreError::invalid("Choose another lane in the same project for its tasks.".to_string()));
+        }
+        let moving = self.state.task_ids_in_lane(&lane.id);
+        let mut order = self.state.task_ids_in_lane(&target.id);
+        order.extend(moving.iter().cloned());
+        for task_id in &moving {
+            let task = self.state.task(task_id)?;
+            let moved = TaskItem { lane_id: target.id.clone(), ..task }.with_status(target.status, self.now);
+            self.save_task(&moved);
+            self.record_raw(
+                task_id,
+                "status",
+                (&lane.name, Value::Text(lane.id.clone())),
+                (&target.name, Value::Text(target.id.clone())),
+            );
+            self.end_claim_if_finished(&moved)?;
+        }
+        self.set_task_order(&order)?;
+        self.delete(Table::Lane, &lane.id);
+        Ok(())
+    }
+
+    // Labels, cycles, modules
+
+    pub fn create_label(&mut self, project_id: &str, name: &str, color: &str) -> Result<TaskLabel, CoreError> {
+        let name = required_text(name, "Label name")?;
+        self.state.project(project_id)?;
+        let order = self.state.labels_of(project_id).iter().map(|row| row.sort_order).max();
+        let label = TaskLabel {
+            id: new_id()?,
+            project_id: project_id.to_string(),
+            name,
+            color: color.to_string(),
+            sort_order: next_order(order),
+        };
+        self.put(Row::Label(label.clone()));
+        Ok(label)
+    }
+
+    pub fn update_label(&mut self, id: &str, name: &str, color: &str) -> Result<TaskLabel, CoreError> {
+        let name = required_text(name, "Label name")?;
+        let label = TaskLabel { name, color: color.to_string(), ..self.state.label(id)? };
+        self.put(Row::Label(label.clone()));
+        Ok(label)
+    }
+
+    /// Deletes the label; its tasks stay and lose it.
+    pub fn delete_label(&mut self, id: &str) -> Result<(), CoreError> {
+        self.state.label(id)?;
+        let tasks: Vec<TaskItem> =
+            self.state.tasks.values().filter(|row| row.label_ids.iter().any(|label| label.as_str() == id)).cloned().collect();
+        for mut task in tasks {
+            task.label_ids.retain(|label| label.as_str() != id);
+            self.put(Row::Task(task));
+        }
+        self.delete(Table::Label, id);
+        Ok(())
+    }
+
+    pub fn create_cycle(&mut self, project_id: &str, name: &str, start: &str, end: &str) -> Result<Cycle, CoreError> {
+        let name = required_text(name, "Cycle name")?;
+        validate_cycle_dates(start, end)?;
+        self.state.project(project_id)?;
+        let order = self.state.cycles_of(project_id).iter().map(|row| row.sort_order).max();
+        let cycle = Cycle {
+            id: new_id()?,
+            project_id: project_id.to_string(),
+            name,
+            start_date: start.to_string(),
+            end_date: end.to_string(),
+            sort_order: next_order(order),
+        };
+        self.put(Row::Cycle(cycle.clone()));
+        Ok(cycle)
+    }
+
+    pub fn update_cycle(&mut self, id: &str, name: &str, start: &str, end: &str) -> Result<Cycle, CoreError> {
+        let name = required_text(name, "Cycle name")?;
+        validate_cycle_dates(start, end)?;
+        let cycle =
+            Cycle { name, start_date: start.to_string(), end_date: end.to_string(), ..self.state.cycle(id)? };
+        self.put(Row::Cycle(cycle.clone()));
+        Ok(cycle)
+    }
+
+    /// Deletes the cycle; its tasks stay and leave the cycle.
+    pub fn delete_cycle(&mut self, id: &str) -> Result<(), CoreError> {
+        self.state.cycle(id)?;
+        let tasks: Vec<TaskItem> =
+            self.state.tasks.values().filter(|row| row.cycle_id.as_deref() == Some(id)).cloned().collect();
+        for task in tasks {
+            self.put(Row::Task(TaskItem { cycle_id: None, ..task }));
+        }
+        self.unpin_item(PinKind::Cycle, id);
+        self.delete(Table::Cycle, id);
+        Ok(())
+    }
+
+    pub fn create_module(&mut self, project_id: &str, name: &str, description: &str) -> Result<Module, CoreError> {
+        let name = required_text(name, "Module name")?;
+        self.state.project(project_id)?;
+        let order = self.state.modules_of(project_id).iter().map(|row| row.sort_order).max();
+        let module = Module {
+            id: new_id()?,
+            project_id: project_id.to_string(),
+            name,
+            description: description.trim().to_string(),
+            sort_order: next_order(order),
+            archived: false,
+        };
+        self.put(Row::Module(module.clone()));
+        Ok(module)
+    }
+
+    pub fn update_module(&mut self, id: &str, name: &str, description: &str) -> Result<Module, CoreError> {
+        let name = required_text(name, "Module name")?;
+        let module = Module { name, description: description.trim().to_string(), ..self.state.module(id)? };
+        self.put(Row::Module(module.clone()));
+        Ok(module)
+    }
+
+    /// Archives or unarchives the module without changing its task assignments or pins.
+    pub fn set_module_archived(&mut self, id: &str, archived: bool) -> Result<Module, CoreError> {
+        let module = Module { archived, ..self.state.module(id)? };
+        self.put(Row::Module(module.clone()));
+        Ok(module)
+    }
+
+    /// Deletes the module; its tasks stay and leave the module.
+    pub fn delete_module(&mut self, id: &str) -> Result<(), CoreError> {
+        self.state.module(id)?;
+        let tasks: Vec<TaskItem> =
+            self.state.tasks.values().filter(|row| row.module_id.as_deref() == Some(id)).cloned().collect();
+        for task in tasks {
+            self.put(Row::Task(TaskItem { module_id: None, ..task }));
+        }
+        self.unpin_item(PinKind::Module, id);
+        self.delete(Table::Module, id);
+        Ok(())
+    }
+
+    // Tasks
+
+    /// Saves a task, but for its labels and who holds it. Those change only through `set_labels` and
+    /// `write_agent`, so a save from a copy read before a claim can't undo that claim.
+    pub fn save_task(&mut self, task: &TaskItem) {
+        let row = match self.state.tasks.get(task.id.as_str()) {
+            Some(saved) => TaskItem {
+                label_ids: saved.label_ids.clone(),
+                agent: saved.agent.clone(),
+                agent_session: saved.agent_session,
+                agent_claim: saved.agent_claim.clone(),
+                ..task.clone()
+            },
+            None => TaskItem { label_ids: Vec::new(), agent_claim: String::new(), ..task.clone() },
+        };
+        self.put(Row::Task(row));
+    }
+
+    pub fn write_agent(
+        &mut self,
+        id: &str,
+        agent: &str,
+        session: AgentSession,
+        claim: &str,
+    ) -> Result<(), CoreError> {
+        let task = TaskItem {
+            agent: agent.to_string(),
+            agent_session: session,
+            agent_claim: claim.to_string(),
+            ..self.state.task(id)?
+        };
+        self.put(Row::Task(task));
+        Ok(())
+    }
+
+    /// Labels are kept once each, in the order of their ids.
+    pub fn set_labels(&mut self, task_id: &str, label_ids: &[String]) -> Result<(), CoreError> {
+        let mut label_ids = label_ids.to_vec();
+        label_ids.sort();
+        label_ids.dedup();
+        let task = TaskItem { label_ids, ..self.state.task(task_id)? };
+        self.put(Row::Task(task));
+        Ok(())
+    }
+
+    fn set_task_order(&mut self, ordered_ids: &[String]) -> Result<(), CoreError> {
+        for (order, id) in ordered_ids.iter().enumerate() {
+            let task = self.state.task(id)?;
+            let sort_order = order as i64 + 1;
+            if task.sort_order != sort_order {
+                self.put(Row::Task(TaskItem { sort_order, ..task }));
+            }
+        }
+        Ok(())
+    }
+
+    /// Hands out the project's next task number and advances the counter.
+    pub fn take_task_number(&mut self, project_id: &str) -> i64 {
+        let number = self.next_number(project_id);
+        self.put(Row::Counter(Counter { project_id: project_id.to_string(), next_number: number + 1 }));
+        number
+    }
+
+    fn next_number(&self, project_id: &str) -> i64 {
+        match self.state.counters.get(project_id) {
+            Some(counter) => counter.next_number,
+            None => 1,
+        }
+    }
+
+    /// Keeps the counter above every number in use, after an import.
+    pub fn sync_next_number(&mut self, project_id: &str) {
+        let highest = self
+            .state
+            .tasks
+            .values()
+            .filter(|row| row.project_id.as_str() == project_id)
+            .map(|row| row.number)
+            .max()
+            .unwrap_or(0);
+        let next_number = self.next_number(project_id).max(highest.saturating_add(1));
+        self.put(Row::Counter(Counter { project_id: project_id.to_string(), next_number }));
+    }
+
+    /// Adds a task to the top or the bottom of `lane_id` and gives it the project's next number.
+    pub fn create_task(&mut self, lane_id: &str, title: &str, at_top: bool) -> Result<TaskItem, CoreError> {
+        let title = required_text(title, "Task title")?;
+        let lane = self.state.lane(lane_id)?;
+        let mut order = self.state.task_ids_in_lane(&lane.id);
+        let task = TaskItem {
+            id: new_id()?,
+            number: self.take_task_number(&lane.project_id),
+            project_id: lane.project_id,
+            lane_id: lane.id,
+            title,
+            notes: String::new(),
+            status: TaskStatus::Todo,
+            priority: Priority::NoPriority,
+            due_date: None,
+            sort_order: 0,
+            created_at: self.now,
+            completed_at: None,
+            commit_id: None,
+            commit_date: None,
+            label_ids: Vec::new(),
+            kind: TaskKind::Task,
+            cycle_id: None,
+            module_id: None,
+            archived_at: None,
+            agent: String::new(),
+            agent_session: AgentSession::None,
+            agent_claim: String::new(),
+        }
+        .with_status(lane.status, self.now);
+        let id = task.id.clone();
+        order.insert(if at_top { 0 } else { order.len() }, id.clone());
+        self.save_task(&task);
+        self.set_task_order(&order)?;
+        self.record(&id, "created", "", &lane.name);
+        self.state.task(&id)
+    }
+
+    /// Saves title, notes, type, priority, due date, commit, cycle, and module. The lane changes
+    /// through `move_task`, labels through `set_task_labels`.
+    pub fn update_task(&mut self, task: TaskItem) -> Result<TaskItem, CoreError> {
+        let saved = self.state.task(&task.id)?;
+        let title = required_text(&task.title, "Task title")?;
+        if let Some(due_date) = &task.due_date {
+            validate_date(due_date)?;
+        }
+        let (commit_id, commit_date) = if task.commit_id == saved.commit_id {
+            // A timestamp is derived from Git, never edited independently.
+            if task.commit_date != saved.commit_date {
+                return Err(CoreError::invalid(
+                    "Commit timestamps are read-only; change the commit ID to link another commit.".to_string(),
+                ));
+            }
+            (saved.commit_id.clone(), saved.commit_date.clone())
+        } else if task.commit_id.as_deref().unwrap_or("").is_empty() {
+            (None, None)
+        } else {
+            return Err(CoreError::invalid("Rattleboard can't link Git commits yet.".to_string()));
+        };
+        if let Some(cycle_id) = &task.cycle_id {
+            if self.state.cycle(cycle_id)?.project_id != saved.project_id {
+                return Err(CoreError::invalid("A task can only join a cycle of its own project.".to_string()));
+            }
+        }
+        if let Some(module_id) = &task.module_id {
+            if self.state.module(module_id)?.project_id != saved.project_id {
+                return Err(CoreError::invalid("A task can only join a module of its own project.".to_string()));
+            }
+        }
+        let edited = TaskItem {
+            title,
+            notes: task.notes,
+            kind: task.kind,
+            priority: task.priority,
+            due_date: task.due_date,
+            commit_id,
+            commit_date,
+            cycle_id: task.cycle_id,
+            module_id: task.module_id,
+            ..saved.clone()
+        };
+        self.save_task(&edited);
+        self.record_edits(&saved, &edited);
+        Ok(edited)
+    }
+
+    /// Replaces the task's labels. Every label must belong to the task's project.
+    pub fn set_task_labels(&mut self, task_id: &str, label_ids: &[String]) -> Result<TaskItem, CoreError> {
+        let task = self.state.task(task_id)?;
+        for label_id in label_ids {
+            if self.state.label(label_id)?.project_id != task.project_id {
+                return Err(CoreError::invalid("A task can only use labels from its own project.".to_string()));
+            }
+        }
+        self.set_labels(task_id, label_ids)?;
+        let updated = self.state.task(task_id)?;
+        let before = self.label_names(&task.label_ids)?;
+        let after = self.label_names(&updated.label_ids)?;
+        if before != after {
+            self.record_raw(
+                task_id,
+                "labels",
+                (&before, task.label_ids.write()),
+                (&after, updated.label_ids.write()),
+            );
+        }
+        Ok(updated)
+    }
+
+    fn label_names(&self, ids: &[String]) -> Result<String, CoreError> {
+        let mut names = Vec::new();
+        for id in ids {
+            names.push(self.state.label(id)?.name);
+        }
+        names.sort();
+        Ok(names.join(", "))
+    }
+
+    /// Puts the task at `index` in `lane_id` (counted without the task itself); its status follows the lane.
+    pub fn move_task(&mut self, id: &str, lane_id: &str, index: usize) -> Result<TaskItem, CoreError> {
+        let task = self.state.task(id)?;
+        let lane = self.state.lane(lane_id)?;
+        if lane.project_id != task.project_id {
+            return Err(CoreError::invalid("A task can only move to a lane in its own project.".to_string()));
+        }
+        let mut order = self.state.task_ids_in_lane(&lane.id);
+        order.retain(|other| other.as_str() != id);
+        order.insert(index.min(order.len()), id.to_string());
+        let from = task.lane_id.clone();
+        let moved = TaskItem { lane_id: lane.id.clone(), ..task }.with_status(lane.status, self.now);
+        self.save_task(&moved);
+        self.set_task_order(&order)?;
+        if from != lane.id {
+            let old = match self.state.lanes.get(from.as_str()) {
+                Some(lane) => lane.name.clone(),
+                None => String::new(),
+            };
+            self.record_raw(id, "status", (&old, Value::Text(from)), (&lane.name, Value::Text(lane.id.clone())));
+        }
+        self.end_claim_if_finished(&moved)?;
+        self.state.task(id)
+    }
+
+    /// Moves the task to the top of the first lane with `status` in its project.
+    pub fn set_task_status(&mut self, id: &str, status: TaskStatus) -> Result<TaskItem, CoreError> {
+        let task = self.state.task(id)?;
+        if task.status == status {
+            // Already there; a claim left on a finished task still ends.
+            self.end_claim_if_finished(&task)?;
+            return self.state.task(id);
+        }
+        match self.state.first_lane_with_status(&task.project_id, status) {
+            Some(lane) => self.move_task(id, &lane.id, 0),
+            None => Err(CoreError::invalid(format!("This project has no {} lane.", status.label()))),
+        }
+    }
+
+    /// Hides a task from the board, lists, and search without deleting it. Its pin goes; its history stays.
+    pub fn archive_task(&mut self, id: &str) -> Result<TaskItem, CoreError> {
+        let task = self.state.task(id)?;
+        if task.archived_at.is_some() {
+            return Ok(task);
+        }
+        let archived = TaskItem { archived_at: Some(self.now), ..task };
+        self.save_task(&archived);
+        self.end_claim_if_finished(&archived)?;
+        self.unpin_item(PinKind::Task, id);
+        self.record(id, "archived", "", "");
+        self.state.task(id)
+    }
+
+    /// Puts an archived task back on the board, in the lane it left.
+    pub fn restore_task(&mut self, id: &str) -> Result<TaskItem, CoreError> {
+        let task = self.state.task(id)?;
+        if task.archived_at.is_none() {
+            return Ok(task);
+        }
+        let restored = TaskItem { archived_at: None, ..task };
+        self.save_task(&restored);
+        self.record(id, "restored", "", "");
+        Ok(restored)
+    }
+
+    /// Deletes a task with its history, links, and pin.
+    pub fn delete_task(&mut self, id: &str) -> Result<(), CoreError> {
+        self.state.task(id)?;
+        self.unpin_item(PinKind::Task, id);
+        for link in self.state.links_of(id) {
+            self.delete(Table::Link, &link.id);
+        }
+        let outside: Vec<String> = self
+            .state
+            .outside_links
+            .values()
+            .filter(|row| row.task_id.as_str() == id)
+            .map(|row| row.id.clone())
+            .collect();
+        for link in &outside {
+            self.delete(Table::Outside, link);
+        }
+        self.clear_history(id);
+        self.delete(Table::Task, id);
+        Ok(())
+    }
+
+    // Claims
+
+    /// Gives the task to `agent`: its session becomes working and, unless it already sits in an In
+    /// Progress lane, it moves to the top of the first one. Refused for an archived or done task, and
+    /// while another agent holds it unless `force` is set.
+    ///
+    /// A claim belongs to one agent session, not to a name: it gets a key, returned in `agent_claim`
+    /// (`claim`, when given, is the key to use or to resume with). Two sessions both named `claude`
+    /// can't both take a task; claiming it again with its own key changes nothing.
+    pub fn claim_task(
+        &mut self,
+        id: &str,
+        agent: &str,
+        claim: Option<&str>,
+        force: bool,
+    ) -> Result<TaskItem, CoreError> {
+        let agent = normalize_agent(agent)?;
+        let claim = match claim {
+            Some(key) => Some(normalize_claim_key(key)?),
+            None => None,
+        };
+        let task = self.state.task(id)?;
+        let name = self.state.task_name(&task);
+        if task.archived_at.is_some() {
+            return Err(CoreError::invalid(format!("{name} is archived. Restore it before claiming it.")));
+        }
+        if task.status == TaskStatus::Done {
+            return Err(CoreError::invalid(format!("{name} is done. Move it back to a lane before claiming it.")));
+        }
+        let held = task.agent_session.holds();
+        let own = held && task.agent == agent && holds_key(&task, claim.as_deref());
+        if held && !own && !force {
+            let holder = if task.agent == agent { format!("another {agent} session") } else { task.agent.clone() };
+            return Err(CoreError::invalid(format!(
+                "{name} is held by {holder} ({}). Pick another task, or pass force to take it over.",
+                task.agent_session.as_str()
+            )));
+        }
+        if own && task.agent_session == AgentSession::Working && task.status == TaskStatus::Doing {
+            return Ok(task);
+        }
+        let key = if own && !task.agent_claim.is_empty() {
+            task.agent_claim.clone()
+        } else {
+            match claim {
+                Some(key) => key,
+                None => new_id()?,
+            }
+        };
+        self.set_agent(&task, &agent, AgentSession::Working, &key)?;
+        if task.status != TaskStatus::Doing {
+            match self.state.first_lane_with_status(&task.project_id, TaskStatus::Doing) {
+                Some(lane) => self.move_task(id, &lane.id, 0)?,
+                None => return Err(CoreError::invalid(format!("{name}'s project has no In Progress lane."))),
+            };
+        }
+        self.state.task(id)
+    }
+
+    /// Hands the task back: any agent can claim it, and `agent` stays to show who had it last. With
+    /// `agent` and `claim`, only that session's claim is released; without them, any claim is.
+    pub fn release_task(
+        &mut self,
+        id: &str,
+        agent: Option<&str>,
+        claim: Option<&str>,
+    ) -> Result<TaskItem, CoreError> {
+        let (agent, claim) = checked_holder(agent, claim)?;
+        let task = self.state.task(id)?;
+        if !task.agent_session.holds() {
+            return Ok(task);
+        }
+        self.check_holder(&task, agent.as_deref(), claim.as_deref())?;
+        self.set_agent(&task, &task.agent, AgentSession::Idle, "")?;
+        self.state.task(id)
+    }
+
+    /// Marks a held task blocked, or working again, keeping the agent that holds it.
+    pub fn set_agent_session(
+        &mut self,
+        id: &str,
+        session: AgentSession,
+        agent: Option<&str>,
+        claim: Option<&str>,
+    ) -> Result<TaskItem, CoreError> {
+        if !session.holds() {
+            return Err(CoreError::invalid(
+                "Only working or blocked can be set; release a task to hand it back.".to_string(),
+            ));
+        }
+        let (agent, claim) = checked_holder(agent, claim)?;
+        let task = self.state.task(id)?;
+        if !task.agent_session.holds() {
+            let name = self.state.task_name(&task);
+            return Err(CoreError::invalid(format!("No agent holds {name}. Claim it first.")));
+        }
+        self.check_holder(&task, agent.as_deref(), claim.as_deref())?;
+        self.set_agent(&task, &task.agent, session, &task.agent_claim)?;
+        self.state.task(id)
+    }
+
+    /// Refuses a change to a claim from anyone but its holder: another agent, or another session of
+    /// the same agent. Each check applies only when its value is given.
+    fn check_holder(&self, task: &TaskItem, agent: Option<&str>, claim: Option<&str>) -> Result<(), CoreError> {
+        let name = self.state.task_name(task);
+        if let Some(agent) = agent {
+            if agent != task.agent.as_str() {
+                return Err(CoreError::invalid(format!("{name} is held by {}, not {agent}.", task.agent)));
+            }
+        }
+        if claim.is_some() && !holds_key(task, claim) {
+            return Err(CoreError::invalid(format!(
+                "{name} is held by another {} session: pass the claim that claim_task returned.",
+                task.agent
+            )));
+        }
+        Ok(())
+    }
+
+    /// Writes who holds the task and records the change in its history.
+    fn set_agent(
+        &mut self,
+        task: &TaskItem,
+        agent: &str,
+        session: AgentSession,
+        claim: &str,
+    ) -> Result<(), CoreError> {
+        let same = task.agent.as_str() == agent && task.agent_session == session;
+        if same && task.agent_claim.as_str() == claim {
+            return Ok(());
+        }
+        self.write_agent(&task.id, agent, session, claim)?;
+        // A new key alone (a forced take-over by the same name) is no change people see.
+        if !same {
+            self.record(&task.id, "agent", &agent_value(&task.agent, task.agent_session), &agent_value(agent, session));
+        }
+        Ok(())
+    }
+
+    /// A done or archived task has no one working on it: its claim ends, and the agent stays as the
+    /// one who had it. Every path that finishes or archives a task calls this.
+    fn end_claim_if_finished(&mut self, task: &TaskItem) -> Result<(), CoreError> {
+        let finished = task.status == TaskStatus::Done || task.archived_at.is_some();
+        if finished && task.agent_session != AgentSession::None {
+            self.set_agent(task, &task.agent, AgentSession::None, "")?;
+        }
+        Ok(())
+    }
+
+    // Pins
+
+    /// Pins a task, cycle, or module to the end of its project's pins. Pinning twice keeps one pin.
+    pub fn pin_item(&mut self, kind: PinKind, item_id: &str) -> Result<Pin, CoreError> {
+        if let Some(pin) = self.state.pin_for_item(kind, item_id) {
+            return Ok(pin);
+        }
+        let project_id = self.project_of_item(kind, item_id)?;
+        let sort_order = self.state.pins_of(&project_id).iter().map(|pin| pin.sort_order + 1).max().unwrap_or(0);
+        let pin = Pin { id: new_id()?, project_id, kind, item_id: item_id.to_string(), sort_order };
+        self.put(Row::Pin(pin.clone()));
+        Ok(pin)
+    }
+
+    pub fn unpin_item(&mut self, kind: PinKind, item_id: &str) {
+        if let Some(pin) = self.state.pin_for_item(kind, item_id) {
+            self.delete(Table::Pin, &pin.id);
+        }
+    }
+
+    /// Moves a pin to `index` among its project's pins and returns them in the new order.
+    pub fn move_pin(&mut self, id: &str, index: usize) -> Result<Vec<Pin>, CoreError> {
+        let Some(pin) = self.state.pins.get(id).cloned() else { return Err(CoreError::not_found(id)) };
+        let mut pins = self.state.pins_of(&pin.project_id);
+        pins.retain(|other| other.id != pin.id);
+        let project_id = pin.project_id.clone();
+        pins.insert(index.min(pins.len()), pin);
+        for (order, pin) in pins.into_iter().enumerate() {
+            self.put(Row::Pin(Pin { sort_order: order as i64, ..pin }));
+        }
+        Ok(self.state.pins_of(&project_id))
+    }
+
+    pub fn project_of_item(&self, kind: PinKind, item_id: &str) -> Result<String, CoreError> {
+        Ok(match kind {
+            PinKind::Task => self.state.task(item_id)?.project_id,
+            PinKind::Cycle => self.state.cycle(item_id)?.project_id,
+            PinKind::Module => self.state.module(item_id)?.project_id,
+        })
+    }
+
+    // Links
+
+    /// Links `source_item` to `target_item` (`blocks`, `relates`) or to `target_ref` (`evidence`).
+    /// Refuses self-links, duplicates, and `blocks` cycles.
+    pub fn create_item_link(
+        &mut self,
+        source_item: &str,
+        kind: LinkKind,
+        target_item: Option<&str>,
+        target_ref: Option<&str>,
+    ) -> Result<ItemLink, CoreError> {
+        self.state.task(source_item)?;
+        let target_item = target_item.filter(|id| !id.trim().is_empty());
+        let target_ref = target_ref.filter(|text| !text.trim().is_empty());
+        let (target_item, target_ref, label) = if kind == LinkKind::Evidence {
+            if target_item.is_some() {
+                return Err(CoreError::invalid(
+                    "An 'evidence' link takes a URL or file path, not a work item.".to_string(),
+                ));
+            }
+            let reference = required_text(target_ref.unwrap_or(""), "Evidence reference")?;
+            let label = format!("evidence {reference}");
+            (None, Some(reference), label)
+        } else {
+            if target_ref.is_some() {
+                return Err(CoreError::invalid(format!(
+                    "A '{}' link points to a work item, not a URL or path.",
+                    kind.as_str()
+                )));
+            }
+            let Some(target_id) = target_item else {
+                return Err(CoreError::invalid("A target work item is required.".to_string()));
+            };
+            if target_id == source_item {
+                return Err(CoreError::invalid("A work item cannot link to itself.".to_string()));
+            }
+            let target = self.state.task(target_id)?;
+            (Some(target_id.to_string()), None, format!("{} {}", kind.as_str(), self.link_name(&target)))
+        };
+        let exists = self.state.links.values().any(|link| {
+            link.kind == kind
+                && ((link.source_item.as_str() == source_item
+                    && link.target_item == target_item
+                    && link.target_ref == target_ref)
+                    || (kind == LinkKind::Relates
+                        && target_item == Some(link.source_item.clone())
+                        && link.target_item.as_deref() == Some(source_item)))
+        });
+        if exists {
+            return Err(CoreError::invalid("That link already exists.".to_string()));
+        }
+        if let (LinkKind::Blocks, Some(target)) = (kind, &target_item) {
+            if self.creates_blocks_cycle(source_item, target) {
+                return Err(CoreError::invalid("That link would create a blocking cycle.".to_string()));
+            }
+        }
+        let link = ItemLink {
+            id: new_id()?,
+            source_item: source_item.to_string(),
+            kind,
+            target_item,
+            target_ref,
+            created_at: self.now,
+        };
+        self.put(Row::Link(link.clone()));
+        self.record(source_item, "links", "", &label);
+        Ok(link)
+    }
+
+    /// Removes a link and notes it in the source task's history.
+    pub fn delete_item_link(&mut self, id: &str) -> Result<(), CoreError> {
+        let Some(link) = self.state.links.get(id).cloned() else { return Err(CoreError::not_found(id)) };
+        let target = match (&link.target_item, &link.target_ref) {
+            (Some(target), _) => match self.state.tasks.get(target.as_str()) {
+                Some(task) => self.link_name(task),
+                None => String::new(),
+            },
+            (None, Some(reference)) => reference.clone(),
+            (None, None) => String::new(),
+        };
+        self.delete(Table::Link, id);
+        self.record(&link.source_item, "links", &format!("{} {target}", link.kind.as_str()), "");
+        Ok(())
+    }
+
+    fn link_name(&self, task: &TaskItem) -> String {
+        match self.state.projects.get(task.project_id.as_str()) {
+            Some(project) => format!("{}-{}", project.key, task.number),
+            None => task.title.clone(),
+        }
+    }
+
+    /// `source` blocking `target` makes a cycle if `target` already blocks `source`, even indirectly.
+    fn creates_blocks_cycle(&self, source: &str, target: &str) -> bool {
+        let mut visited: HashSet<String> = HashSet::new();
+        let mut queue: VecDeque<String> = VecDeque::new();
+        queue.push_back(target.to_string());
+        while let Some(current) = queue.pop_front() {
+            if current.as_str() == source {
+                return true;
+            }
+            if !visited.insert(current.clone()) {
+                continue;
+            }
+            for link in self.state.links.values() {
+                if link.kind == LinkKind::Blocks && link.source_item == current {
+                    if let Some(next) = &link.target_item {
+                        queue.push_back(next.clone());
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    // History
+
+    /// The clock for an edit made now, saved as the store's latest.
+    fn next_clock(&mut self) -> String {
+        let meta = self.state.meta.clone();
+        let clock = Clock::tick(Clock::parse(&meta.clock).as_ref(), self.now, &meta.device).to_string();
+        self.put(Row::Meta(Meta { clock: clock.clone(), ..meta }));
+        clock
+    }
+
+    /// Adds an entry with the next number. History read from a file is not `stamped` with this device
+    /// and a clock, since it was made before it got here.
+    pub fn add_history(&mut self, change: TaskChange, stamped: bool, old_raw: String, new_raw: String) {
+        let (device, clock) =
+            if stamped { (self.state.meta.device.clone(), self.next_clock()) } else { (String::new(), String::new()) };
+        let meta = self.state.meta.clone();
+        let seq = meta.last_seq + 1;
+        self.put(Row::Meta(Meta { last_seq: seq, ..meta }));
+        self.put(Row::History(HistoryEntry { change: TaskChange { seq, ..change }, device, clock, old_raw, new_raw }));
+    }
+
+    pub fn clear_history(&mut self, task_id: &str) {
+        for change in self.state.history_of(task_id) {
+            self.delete(Table::History, &change.seq.to_string());
+        }
+    }
+
+    fn change(&self, task_id: &str, field: &str, old: &str, new: &str) -> TaskChange {
+        TaskChange {
+            task_id: task_id.to_string(),
+            at: self.now,
+            field: field.to_string(),
+            old_value: old.to_string(),
+            new_value: new.to_string(),
+            actor: self.actor.clone(),
+            outcome: String::new(),
+            seq: 0,
+        }
+    }
+
+    fn record(&mut self, task_id: &str, field: &str, old: &str, new: &str) {
+        self.add_history(self.change(task_id, field, old, new), true, String::new(), String::new());
+    }
+
+    /// An entry that keeps the raw values too.
+    fn record_raw(&mut self, task_id: &str, field: &str, old: (&str, Value), new: (&str, Value)) {
+        self.add_history(self.change(task_id, field, old.0, new.0), true, old.1.compact(), new.1.compact());
+    }
+
+    /// Typing reaches the store as several saves. A title or notes change that follows the task's
+    /// latest change, to the same field, within `TEXT_EDIT_WINDOW_MS` extends that entry instead of
+    /// adding one. Typed back to where it began, the entry goes away.
+    fn record_text(&mut self, task_id: &str, field: &str, old: &str, new: &str) {
+        let last = self.state.history.values().rev().find(|row| row.change.task_id.as_str() == task_id).cloned();
+        if let Some(last) = last {
+            if last.change.field.as_str() == field
+                && last.change.actor == self.actor
+                && last.change.outcome.is_empty()
+                && self.now - last.change.at < TEXT_EDIT_WINDOW_MS
+            {
+                if last.change.old_value.as_str() == new {
+                    self.delete(Table::History, &last.change.seq.to_string());
+                } else {
+                    let clock = self.next_clock();
+                    let change = TaskChange { new_value: new.to_string(), at: self.now, ..last.change.clone() };
+                    self.put(Row::History(HistoryEntry { change, clock, ..last }));
+                }
+                return;
+            }
+        }
+        self.record(task_id, field, old, new);
+    }
+
+    fn record_edits(&mut self, saved: &TaskItem, edited: &TaskItem) {
+        let id = edited.id.as_str();
+        if saved.title != edited.title {
+            self.record_text(id, "title", &saved.title, &edited.title);
+        }
+        if saved.notes != edited.notes {
+            self.record_text(id, "notes", &saved.notes, &edited.notes);
+        }
+        if saved.kind != edited.kind {
+            self.record(id, "type", saved.kind.display(), edited.kind.display());
+        }
+        if saved.priority != edited.priority {
+            self.record(id, "priority", saved.priority.display(), edited.priority.display());
+        }
+        for (field, old, new) in [
+            ("due date", &saved.due_date, &edited.due_date),
+            ("commit ID", &saved.commit_id, &edited.commit_id),
+            ("commit date", &saved.commit_date, &edited.commit_date),
+        ] {
+            if old != new {
+                self.record(id, field, old.as_deref().unwrap_or(""), new.as_deref().unwrap_or(""));
+            }
+        }
+        if saved.module_id != edited.module_id {
+            let old = self.module_name(&saved.module_id);
+            let new = self.module_name(&edited.module_id);
+            self.record_raw(id, "module", (&old, saved.module_id.write()), (&new, edited.module_id.write()));
+        }
+        if saved.cycle_id != edited.cycle_id {
+            let old = self.cycle_name(&saved.cycle_id);
+            let new = self.cycle_name(&edited.cycle_id);
+            self.record_raw(id, "cycle", (&old, saved.cycle_id.write()), (&new, edited.cycle_id.write()));
+        }
+    }
+
+    fn module_name(&self, id: &Option<String>) -> String {
+        match id {
+            Some(id) => self.state.module(id).map(|row| row.name).unwrap_or_default(),
+            None => String::new(),
+        }
+    }
+
+    fn cycle_name(&self, id: &Option<String>) -> String {
+        match id {
+            Some(id) => self.state.cycle(id).map(|row| row.name).unwrap_or_default(),
+            None => String::new(),
+        }
+    }
+}
+
+fn next_order(highest: Option<i64>) -> i64 {
+    highest.unwrap_or(0) + 1
+}
+
+/// Whether `claim` is the key of the claim on `task`. A claim with no key belongs to its agent.
+fn holds_key(task: &TaskItem, claim: Option<&str>) -> bool {
+    task.agent_claim.is_empty() || claim == Some(task.agent_claim.as_str())
+}
+
+fn checked_holder(agent: Option<&str>, claim: Option<&str>) -> Result<(Option<String>, Option<String>), CoreError> {
+    let agent = match agent {
+        Some(agent) => Some(normalize_agent(agent)?),
+        None => None,
+    };
+    let claim = match claim {
+        Some(claim) => Some(normalize_claim_key(claim)?),
+        None => None,
+    };
+    Ok((agent, claim))
+}
+
+/// How the history shows who holds a task: `claude · Working`.
+fn agent_value(agent: &str, session: AgentSession) -> String {
+    if agent.is_empty() {
+        return String::new();
+    }
+    match session {
+        AgentSession::None => agent.to_string(),
+        AgentSession::Working => format!("{agent} · Working"),
+        AgentSession::Blocked => format!("{agent} · Blocked"),
+        AgentSession::Idle => format!("{agent} · Idle"),
+    }
+}

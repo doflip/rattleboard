@@ -3,9 +3,14 @@
 // Port of vendor/openboard/core/src. See docs/PORTING.md for what lands where.
 
 pub mod clock;
+pub mod edit;
 pub mod error;
+pub mod file;
 pub mod json;
+pub mod load;
 pub mod model;
+pub mod state;
+pub mod store;
 pub mod transfer;
 
 pub fn version() -> &'static str {

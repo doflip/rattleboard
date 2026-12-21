@@ -1,0 +1,577 @@
+//! Everything a store holds, as tables in memory, and the row changes that build it. The store's
+//! file is a list of these changes, so replaying them gives the same state.
+
+use std::collections::BTreeMap;
+
+use crate::error::CoreError;
+use crate::json::{Json, Value, json_record};
+use crate::model::{
+    Cycle, ItemLink, Lane, LinkKind, Module, OutsideLink, Pin, PinKind, Project, TaskChange, TaskItem, TaskLabel,
+    TaskStatus,
+};
+use crate::transfer::{ExportFile, FORMAT, VERSION};
+
+/// This store as a device: its id, the latest edit clock it gave, and the last history number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Meta {
+    pub device: String,
+    pub clock: String,
+    /// Never goes back, so a number is never given to a second entry.
+    pub last_seq: i64,
+}
+
+json_record!(Meta { device, clock, last_seq });
+
+/// The next task number of a project. Never goes back, so a deleted task's number isn't reused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Counter {
+    pub project_id: String,
+    pub next_number: i64,
+}
+
+json_record!(Counter { project_id, next_number });
+
+/// A history entry with what the store keeps beside it: who stamped it, and the raw values (ids, as
+/// JSON), so restoring it still works after a lane, label, module, or cycle is renamed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryEntry {
+    pub change: TaskChange,
+    pub device: String,
+    pub clock: String,
+    pub old_raw: String,
+    pub new_raw: String,
+}
+
+json_record!(HistoryEntry {
+    change,
+    device = String::new(),
+    clock = String::new(),
+    old_raw = String::new(),
+    new_raw = String::new(),
+});
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Table {
+    Meta,
+    Project,
+    Counter,
+    Lane,
+    Label,
+    Cycle,
+    Module,
+    Task,
+    Pin,
+    Link,
+    Outside,
+    History,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Row {
+    Meta(Meta),
+    Project(Project),
+    Counter(Counter),
+    Lane(Lane),
+    Label(TaskLabel),
+    Cycle(Cycle),
+    Module(Module),
+    Task(TaskItem),
+    Pin(Pin),
+    Link(ItemLink),
+    Outside(OutsideLink),
+    History(HistoryEntry),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Op {
+    /// Adds the row, or replaces the one with its id.
+    Put(Row),
+    Delete(Table, String),
+}
+
+impl Table {
+    fn name(self) -> &'static str {
+        match self {
+            Table::Meta => "meta",
+            Table::Project => "project",
+            Table::Counter => "counter",
+            Table::Lane => "lane",
+            Table::Label => "label",
+            Table::Cycle => "cycle",
+            Table::Module => "module",
+            Table::Task => "task",
+            Table::Pin => "pin",
+            Table::Link => "link",
+            Table::Outside => "outside",
+            Table::History => "history",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Table> {
+        Some(match name {
+            "meta" => Table::Meta,
+            "project" => Table::Project,
+            "counter" => Table::Counter,
+            "lane" => Table::Lane,
+            "label" => Table::Label,
+            "cycle" => Table::Cycle,
+            "module" => Table::Module,
+            "task" => Table::Task,
+            "pin" => Table::Pin,
+            "link" => Table::Link,
+            "outside" => Table::Outside,
+            "history" => Table::History,
+            _ => return None,
+        })
+    }
+}
+
+impl Row {
+    /// The table and id this row is kept under.
+    fn key(&self) -> (Table, String) {
+        match self {
+            Row::Meta(_) => (Table::Meta, String::new()),
+            Row::Project(row) => (Table::Project, row.id.clone()),
+            Row::Counter(row) => (Table::Counter, row.project_id.clone()),
+            Row::Lane(row) => (Table::Lane, row.id.clone()),
+            Row::Label(row) => (Table::Label, row.id.clone()),
+            Row::Cycle(row) => (Table::Cycle, row.id.clone()),
+            Row::Module(row) => (Table::Module, row.id.clone()),
+            Row::Task(row) => (Table::Task, row.id.clone()),
+            Row::Pin(row) => (Table::Pin, row.id.clone()),
+            Row::Link(row) => (Table::Link, row.id.clone()),
+            Row::Outside(row) => (Table::Outside, row.id.clone()),
+            Row::History(row) => (Table::History, row.change.seq.to_string()),
+        }
+    }
+
+    fn write(&self) -> Value {
+        match self {
+            Row::Meta(row) => row.write(),
+            Row::Project(row) => row.write(),
+            Row::Counter(row) => row.write(),
+            Row::Lane(row) => row.write(),
+            Row::Label(row) => row.write(),
+            Row::Cycle(row) => row.write(),
+            Row::Module(row) => row.write(),
+            Row::Task(row) => {
+                let mut value = row.write();
+                // Export files leave the claim out, so `TaskItem` doesn't write it. The store has to.
+                if let Value::Object(fields) = &mut value {
+                    if !row.agent_claim.is_empty() {
+                        fields.push(("agent_claim".to_string(), Value::Text(row.agent_claim.clone())));
+                    }
+                }
+                value
+            }
+            Row::Pin(row) => row.write(),
+            Row::Link(row) => row.write(),
+            Row::Outside(row) => row.write(),
+            Row::History(row) => row.write(),
+        }
+    }
+
+    fn read(table: Table, value: &Value) -> Result<Row, String> {
+        Ok(match table {
+            Table::Meta => Row::Meta(Meta::read(value)?),
+            Table::Project => Row::Project(Project::read(value)?),
+            Table::Counter => Row::Counter(Counter::read(value)?),
+            Table::Lane => Row::Lane(Lane::read(value)?),
+            Table::Label => Row::Label(TaskLabel::read(value)?),
+            Table::Cycle => Row::Cycle(Cycle::read(value)?),
+            Table::Module => Row::Module(Module::read(value)?),
+            Table::Task => Row::Task(TaskItem::read(value)?),
+            Table::Pin => Row::Pin(Pin::read(value)?),
+            Table::Link => Row::Link(ItemLink::read(value)?),
+            Table::Outside => Row::Outside(OutsideLink::read(value)?),
+            Table::History => Row::History(HistoryEntry::read(value)?),
+        })
+    }
+}
+
+impl Op {
+    pub fn key(&self) -> (Table, String) {
+        match self {
+            Op::Put(row) => row.key(),
+            Op::Delete(table, id) => (*table, id.clone()),
+        }
+    }
+}
+
+/// `["put", table, row]` or `["delete", table, id]`.
+impl Json for Op {
+    fn read(value: &Value) -> Result<Op, String> {
+        let Value::Array(parts) = value else {
+            return Err("a change is not an array".to_string());
+        };
+        let (Some(Value::Text(verb)), Some(Value::Text(name)), Some(what), None) =
+            (parts.get(0), parts.get(1), parts.get(2), parts.get(3))
+        else {
+            return Err("a change is not made of three parts".to_string());
+        };
+        let table = Table::parse(name).ok_or_else(|| format!("unknown table `{name}`"))?;
+        match verb.as_str() {
+            "put" => Ok(Op::Put(Row::read(table, what).map_err(|problem| format!("{name}: {problem}"))?)),
+            "delete" => Ok(Op::Delete(table, String::read(what)?)),
+            _ => Err(format!("unknown change `{verb}`")),
+        }
+    }
+
+    fn write(&self) -> Value {
+        let (verb, table, what) = match self {
+            Op::Put(row) => ("put", row.key().0, row.write()),
+            Op::Delete(table, id) => ("delete", *table, Value::Text(id.clone())),
+        };
+        Value::Array(vec![Value::Text(verb.to_string()), Value::Text(table.name().to_string()), what])
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct State {
+    pub meta: Meta,
+    pub projects: BTreeMap<String, Project>,
+    pub counters: BTreeMap<String, Counter>,
+    pub lanes: BTreeMap<String, Lane>,
+    pub labels: BTreeMap<String, TaskLabel>,
+    pub cycles: BTreeMap<String, Cycle>,
+    pub modules: BTreeMap<String, Module>,
+    pub tasks: BTreeMap<String, TaskItem>,
+    pub pins: BTreeMap<String, Pin>,
+    pub links: BTreeMap<String, ItemLink>,
+    pub outside_links: BTreeMap<String, OutsideLink>,
+    pub history: BTreeMap<i64, HistoryEntry>,
+}
+
+/// Replaces or adds a row, and gives the change that undoes it.
+macro_rules! put {
+    ($rows:expr, $row:ident, $id:expr, $kind:ident) => {{
+        let id = $id.clone();
+        match $rows.insert(id.clone(), $row) {
+            Some(old) => Some(Op::Put(Row::$kind(old))),
+            None => Some(Op::Delete(Table::$kind, id)),
+        }
+    }};
+}
+
+impl State {
+    pub fn new(device: String) -> State {
+        State {
+            meta: Meta { device, clock: String::new(), last_seq: 0 },
+            projects: BTreeMap::new(),
+            counters: BTreeMap::new(),
+            lanes: BTreeMap::new(),
+            labels: BTreeMap::new(),
+            cycles: BTreeMap::new(),
+            modules: BTreeMap::new(),
+            tasks: BTreeMap::new(),
+            pins: BTreeMap::new(),
+            links: BTreeMap::new(),
+            outside_links: BTreeMap::new(),
+            history: BTreeMap::new(),
+        }
+    }
+
+    /// Makes one change and gives the change that undoes it, if it did anything.
+    pub fn apply(&mut self, op: Op) -> Option<Op> {
+        match op {
+            Op::Put(row) => match row {
+                Row::Meta(row) => {
+                    let old = std::mem::replace(&mut self.meta, row);
+                    Some(Op::Put(Row::Meta(old)))
+                }
+                Row::Project(row) => put!(self.projects, row, row.id, Project),
+                Row::Counter(row) => put!(self.counters, row, row.project_id, Counter),
+                Row::Lane(row) => put!(self.lanes, row, row.id, Lane),
+                Row::Label(row) => put!(self.labels, row, row.id, Label),
+                Row::Cycle(row) => put!(self.cycles, row, row.id, Cycle),
+                Row::Module(row) => put!(self.modules, row, row.id, Module),
+                Row::Task(row) => put!(self.tasks, row, row.id, Task),
+                Row::Pin(row) => put!(self.pins, row, row.id, Pin),
+                Row::Link(row) => put!(self.links, row, row.id, Link),
+                Row::Outside(row) => put!(self.outside_links, row, row.id, Outside),
+                Row::History(row) => {
+                    let seq = row.change.seq;
+                    match self.history.insert(seq, row) {
+                        Some(old) => Some(Op::Put(Row::History(old))),
+                        None => Some(Op::Delete(Table::History, seq.to_string())),
+                    }
+                }
+            },
+            Op::Delete(table, id) => {
+                let id = id.as_str();
+                let old = match table {
+                    Table::Meta => None,
+                    Table::Project => self.projects.remove(id).map(Row::Project),
+                    Table::Counter => self.counters.remove(id).map(Row::Counter),
+                    Table::Lane => self.lanes.remove(id).map(Row::Lane),
+                    Table::Label => self.labels.remove(id).map(Row::Label),
+                    Table::Cycle => self.cycles.remove(id).map(Row::Cycle),
+                    Table::Module => self.modules.remove(id).map(Row::Module),
+                    Table::Task => self.tasks.remove(id).map(Row::Task),
+                    Table::Pin => self.pins.remove(id).map(Row::Pin),
+                    Table::Link => self.links.remove(id).map(Row::Link),
+                    Table::Outside => self.outside_links.remove(id).map(Row::Outside),
+                    Table::History => match id.parse::<i64>() {
+                        Ok(seq) => self.history.remove(&seq).map(Row::History),
+                        Err(_) => None,
+                    },
+                };
+                old.map(Op::Put)
+            }
+        }
+    }
+
+    /// The changes that build this state from nothing.
+    pub fn snapshot(&self) -> Vec<Op> {
+        let mut ops = vec![Op::Put(Row::Meta(self.meta.clone()))];
+        ops.extend(self.projects.values().map(|row| Op::Put(Row::Project(row.clone()))));
+        ops.extend(self.counters.values().map(|row| Op::Put(Row::Counter(row.clone()))));
+        ops.extend(self.lanes.values().map(|row| Op::Put(Row::Lane(row.clone()))));
+        ops.extend(self.labels.values().map(|row| Op::Put(Row::Label(row.clone()))));
+        ops.extend(self.cycles.values().map(|row| Op::Put(Row::Cycle(row.clone()))));
+        ops.extend(self.modules.values().map(|row| Op::Put(Row::Module(row.clone()))));
+        ops.extend(self.tasks.values().map(|row| Op::Put(Row::Task(row.clone()))));
+        ops.extend(self.pins.values().map(|row| Op::Put(Row::Pin(row.clone()))));
+        ops.extend(self.links.values().map(|row| Op::Put(Row::Link(row.clone()))));
+        ops.extend(self.outside_links.values().map(|row| Op::Put(Row::Outside(row.clone()))));
+        ops.extend(self.history.values().map(|row| Op::Put(Row::History(row.clone()))));
+        ops
+    }
+
+    // Reading. Rows with equal sort keys come in the order of their ids.
+
+    pub fn project(&self, id: &str) -> Result<Project, CoreError> {
+        self.projects.get(id).cloned().ok_or_else(|| CoreError::not_found(id))
+    }
+
+    pub fn lane(&self, id: &str) -> Result<Lane, CoreError> {
+        self.lanes.get(id).cloned().ok_or_else(|| CoreError::not_found(id))
+    }
+
+    pub fn label(&self, id: &str) -> Result<TaskLabel, CoreError> {
+        self.labels.get(id).cloned().ok_or_else(|| CoreError::not_found(id))
+    }
+
+    pub fn cycle(&self, id: &str) -> Result<Cycle, CoreError> {
+        self.cycles.get(id).cloned().ok_or_else(|| CoreError::not_found(id))
+    }
+
+    pub fn module(&self, id: &str) -> Result<Module, CoreError> {
+        self.modules.get(id).cloned().ok_or_else(|| CoreError::not_found(id))
+    }
+
+    pub fn task(&self, id: &str) -> Result<TaskItem, CoreError> {
+        self.tasks.get(id).cloned().ok_or_else(|| CoreError::not_found(id))
+    }
+
+    pub fn projects_in_order(&self, include_archived: bool) -> Vec<Project> {
+        let mut rows: Vec<Project> =
+            self.projects.values().filter(|row| include_archived || !row.archived).cloned().collect();
+        rows.sort_by_key(|row| (row.sort_order, row.created_at));
+        rows
+    }
+
+    /// The project's lanes in board order; the backlog comes first.
+    pub fn lanes_of(&self, project_id: &str) -> Vec<Lane> {
+        let mut rows: Vec<Lane> =
+            self.lanes.values().filter(|row| row.project_id.as_str() == project_id).cloned().collect();
+        rows.sort_by_key(|row| row.sort_order);
+        rows
+    }
+
+    pub fn first_lane_with_status(&self, project_id: &str, status: TaskStatus) -> Option<Lane> {
+        self.lanes_of(project_id).into_iter().find(|lane| lane.status == status)
+    }
+
+    pub fn labels_of(&self, project_id: &str) -> Vec<TaskLabel> {
+        let mut rows: Vec<TaskLabel> =
+            self.labels.values().filter(|row| row.project_id.as_str() == project_id).cloned().collect();
+        rows.sort_by_key(|row| (row.sort_order, row.name.clone()));
+        rows
+    }
+
+    pub fn cycles_of(&self, project_id: &str) -> Vec<Cycle> {
+        let mut rows: Vec<Cycle> =
+            self.cycles.values().filter(|row| row.project_id.as_str() == project_id).cloned().collect();
+        rows.sort_by_key(|row| (row.start_date.clone(), row.sort_order));
+        rows
+    }
+
+    pub fn modules_of(&self, project_id: &str) -> Vec<Module> {
+        let mut rows: Vec<Module> =
+            self.modules.values().filter(|row| row.project_id.as_str() == project_id).cloned().collect();
+        rows.sort_by_key(|row| (row.sort_order, row.name.clone()));
+        rows
+    }
+
+    /// The project's tasks that aren't archived, ordered within their lanes.
+    pub fn tasks_of(&self, project_id: &str) -> Vec<TaskItem> {
+        let mut rows: Vec<TaskItem> = self
+            .tasks
+            .values()
+            .filter(|row| row.project_id.as_str() == project_id && row.archived_at.is_none())
+            .cloned()
+            .collect();
+        rows.sort_by_key(|row| row.sort_order);
+        rows
+    }
+
+    /// The project's archived tasks, most recently archived first.
+    pub fn archived_tasks_of(&self, project_id: &str) -> Vec<TaskItem> {
+        let mut rows: Vec<TaskItem> = self
+            .tasks
+            .values()
+            .filter(|row| row.project_id.as_str() == project_id && row.archived_at.is_some())
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| b.archived_at.cmp(&a.archived_at));
+        rows
+    }
+
+    /// The lane's tasks in order, archived ones too.
+    pub fn task_ids_in_lane(&self, lane_id: &str) -> Vec<String> {
+        let mut rows: Vec<(i64, String)> = self
+            .tasks
+            .values()
+            .filter(|row| row.lane_id.as_str() == lane_id)
+            .map(|row| (row.sort_order, row.id.clone()))
+            .collect();
+        rows.sort();
+        rows.into_iter().map(|(_, id)| id).collect()
+    }
+
+    pub fn pins_of(&self, project_id: &str) -> Vec<Pin> {
+        let mut rows: Vec<Pin> =
+            self.pins.values().filter(|row| row.project_id.as_str() == project_id).cloned().collect();
+        rows.sort_by_key(|row| row.sort_order);
+        rows
+    }
+
+    pub fn pin_for_item(&self, kind: PinKind, item_id: &str) -> Option<Pin> {
+        self.pins.values().find(|pin| pin.kind == kind && pin.item_id.as_str() == item_id).cloned()
+    }
+
+    /// Links that `task_id` is the source or the target of.
+    pub fn links_of(&self, task_id: &str) -> Vec<ItemLink> {
+        let mut rows: Vec<ItemLink> = self
+            .links
+            .values()
+            .filter(|row| row.source_item.as_str() == task_id || row.target_item.as_deref() == Some(task_id))
+            .cloned()
+            .collect();
+        rows.sort_by_key(|row| row.created_at);
+        rows
+    }
+
+    /// The task's changes, newest first.
+    pub fn history_of(&self, task_id: &str) -> Vec<TaskChange> {
+        let mut rows: Vec<TaskChange> = self
+            .history
+            .values()
+            .filter(|row| row.change.task_id.as_str() == task_id)
+            .map(|row| row.change.clone())
+            .collect();
+        rows.sort_by(|a, b| (b.at, b.seq).cmp(&(a.at, a.seq)));
+        rows
+    }
+
+    /// Unfinished tasks that an unfinished task blocks. Archived tasks neither block nor are blocked.
+    pub fn blocked_task_ids(&self, project_id: Option<&str>) -> Vec<String> {
+        let open = |id: &str| match self.tasks.get(id) {
+            Some(task) => task.status != TaskStatus::Done && task.archived_at.is_none(),
+            None => false,
+        };
+        let mut blocked: Vec<String> = Vec::new();
+        for link in self.links.values() {
+            let Some(target) = &link.target_item else { continue };
+            if link.kind == LinkKind::Blocks && open(&link.source_item) && open(target) {
+                let wanted = match (project_id, self.tasks.get(target.as_str())) {
+                    (Some(project_id), Some(task)) => task.project_id.as_str() == project_id,
+                    _ => true,
+                };
+                if wanted {
+                    blocked.push(target.clone());
+                }
+            }
+        }
+        blocked.sort();
+        blocked.dedup();
+        blocked
+    }
+
+    /// The task's id as people see it, like `WEB-12`.
+    pub fn task_name(&self, task: &TaskItem) -> String {
+        match self.projects.get(task.project_id.as_str()) {
+            Some(project) if !project.key.is_empty() => format!("{}-{}", project.key, task.number),
+            _ => format!("'{}'", task.title),
+        }
+    }
+
+    /// The whole store, or one project, as an export file.
+    pub fn export(&self, only: Option<&str>, now: i64) -> Result<ExportFile, CoreError> {
+        if let Some(id) = only {
+            self.project(id)?;
+        }
+        let keep = |id: &str| match only {
+            Some(only) => only == id,
+            None => true,
+        };
+        let mut lanes: Vec<Lane> = self.lanes.values().filter(|row| keep(&row.project_id)).cloned().collect();
+        lanes.sort_by_key(|row| (row.project_id.clone(), row.sort_order));
+        let mut labels: Vec<TaskLabel> = self.labels.values().filter(|row| keep(&row.project_id)).cloned().collect();
+        labels.sort_by_key(|row| (row.project_id.clone(), row.sort_order, row.name.clone()));
+        let mut cycles: Vec<Cycle> = self.cycles.values().filter(|row| keep(&row.project_id)).cloned().collect();
+        cycles.sort_by_key(|row| (row.project_id.clone(), row.start_date.clone(), row.sort_order));
+        let mut modules: Vec<Module> = self.modules.values().filter(|row| keep(&row.project_id)).cloned().collect();
+        modules.sort_by_key(|row| (row.project_id.clone(), row.sort_order, row.name.clone()));
+        let mut tasks: Vec<TaskItem> = self.tasks.values().filter(|row| keep(&row.project_id)).cloned().collect();
+        tasks.sort_by_key(|row| (row.project_id.clone(), row.lane_id.clone(), row.sort_order));
+        let mut pins: Vec<Pin> = self.pins.values().filter(|row| keep(&row.project_id)).cloned().collect();
+        pins.sort_by_key(|row| (row.project_id.clone(), row.sort_order));
+        let kept = |id: &str| match self.tasks.get(id) {
+            Some(task) => keep(&task.project_id),
+            None => false,
+        };
+        // Entry numbers belong to this store; the file leaves them out. Sorting keeps their order.
+        let mut history: Vec<TaskChange> = self
+            .history
+            .values()
+            .filter(|row| kept(&row.change.task_id))
+            .map(|row| TaskChange { seq: 0, ..row.change.clone() })
+            .collect();
+        history.sort_by_key(|row| row.at);
+        let mut links: Vec<ItemLink> = self
+            .links
+            .values()
+            .filter(|row| {
+                kept(&row.source_item)
+                    && match &row.target_item {
+                        Some(target) => kept(target),
+                        None => true,
+                    }
+            })
+            .cloned()
+            .collect();
+        links.sort_by_key(|row| row.created_at);
+        let mut outside_links: Vec<OutsideLink> =
+            self.outside_links.values().filter(|row| kept(&row.task_id)).cloned().collect();
+        outside_links.sort_by_key(|row| row.created_at);
+        let mut projects = self.projects_in_order(true);
+        projects.retain(|row| keep(&row.id));
+        Ok(ExportFile {
+            format: FORMAT.to_string(),
+            version: VERSION,
+            exported_at: now,
+            projects,
+            lanes,
+            labels,
+            cycles,
+            modules,
+            tasks,
+            pins,
+            history,
+            links,
+            outside_links,
+        })
+    }
+}
