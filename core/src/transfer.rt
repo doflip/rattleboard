@@ -1,0 +1,176 @@
+//! OpenBoard's export file: reading, checking and writing it. Loading one into the store comes with
+//! the store.
+
+use std::collections::HashSet;
+
+use crate::error::CoreError;
+use crate::json::{Json, Value, json_record};
+use crate::model::{
+    Cycle, ItemLink, Lane, Module, OutsideLink, Pin, Project, TaskChange, TaskItem, TaskLabel, required_text,
+    validate_commit_metadata, validate_cycle_dates, validate_date,
+};
+
+pub const FORMAT: &str = "openboard";
+/// The version written. Older files still read; what each version added is listed in
+/// vendor/openboard/core/src/transfer.rs.
+pub const VERSION: i64 = 14;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportFile {
+    pub format: String,
+    pub version: i64,
+    pub exported_at: i64,
+    pub projects: Vec<Project>,
+    pub lanes: Vec<Lane>,
+    pub labels: Vec<TaskLabel>,
+    pub cycles: Vec<Cycle>,
+    pub modules: Vec<Module>,
+    pub tasks: Vec<TaskItem>,
+    pub pins: Vec<Pin>,
+    pub history: Vec<TaskChange>,
+    pub links: Vec<ItemLink>,
+    pub outside_links: Vec<OutsideLink>,
+}
+
+json_record!(ExportFile {
+    format,
+    version,
+    exported_at,
+    projects,
+    lanes = Vec::new(),
+    labels = Vec::new(),
+    cycles = Vec::new(),
+    modules = Vec::new(),
+    tasks,
+    pins = Vec::new(),
+    history = Vec::new(),
+    links = Vec::new(),
+    outside_links = Vec::new(),
+});
+
+impl ExportFile {
+    /// Reads and checks a file. Its version is still the one it was written with.
+    pub fn parse(text: &str) -> Result<ExportFile, CoreError> {
+        let refused = |problem: String| CoreError::import(format!("This is not an OpenBoard export file ({problem})."));
+        let value = Value::parse(text).map_err(refused)?;
+        let file = ExportFile::read(&value).map_err(refused)?;
+        file.validate()?;
+        Ok(file)
+    }
+
+    pub fn to_json(&self) -> String {
+        self.write().pretty()
+    }
+
+    fn validate(&self) -> Result<(), CoreError> {
+        if self.format.as_str() != FORMAT {
+            return Err(CoreError::import(format!("Unknown file format '{}'.", self.format)));
+        }
+        if self.version < 0 {
+            return Err(CoreError::import(format!("Unknown format version {}.", self.version)));
+        }
+        if self.version > VERSION {
+            return Err(CoreError::import(format!(
+                "This file was exported by a newer OpenBoard (format version {}).",
+                self.version
+            )));
+        }
+        let mut ids = HashSet::new();
+        for project in &self.projects {
+            required_text(&project.name, "Project name").map_err(as_import_error)?;
+            once(&mut ids, "Project", &project.id)?;
+        }
+        let mut ids = HashSet::new();
+        for lane in &self.lanes {
+            required_text(&lane.name, "Lane name").map_err(as_import_error)?;
+            once(&mut ids, "Lane", &lane.id)?;
+        }
+        let mut ids = HashSet::new();
+        for label in &self.labels {
+            required_text(&label.name, "Label name").map_err(as_import_error)?;
+            once(&mut ids, "Label", &label.id)?;
+        }
+        for cycle in &self.cycles {
+            required_text(&cycle.name, "Cycle name").map_err(as_import_error)?;
+            validate_cycle_dates(&cycle.start_date, &cycle.end_date).map_err(as_import_error)?;
+        }
+        for module in &self.modules {
+            required_text(&module.name, "Module name").map_err(as_import_error)?;
+        }
+        let mut ids = HashSet::new();
+        for task in &self.tasks {
+            validate_commit_metadata(task.commit_id.as_deref(), task.commit_date.as_deref())
+                .map_err(as_import_error)?;
+            required_text(&task.title, "Task title").map_err(as_import_error)?;
+            if let Some(due_date) = &task.due_date {
+                validate_date(due_date).map_err(as_import_error)?;
+            }
+            once(&mut ids, "Task", &task.id)?;
+        }
+        Ok(())
+    }
+}
+
+fn once(seen: &mut HashSet<String>, what: &str, id: &str) -> Result<(), CoreError> {
+    if seen.insert(id.to_string()) {
+        Ok(())
+    } else {
+        Err(CoreError::import(format!("{what} id {id} appears twice.")))
+    }
+}
+
+fn as_import_error(error: CoreError) -> CoreError {
+    CoreError::import(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Priority, ThemeMode};
+
+    const OLD: &str = r#"{
+        "format": "openboard", "version": 1, "exported_at": 1, "from_the_future": [1.5],
+        "projects": [{"id": "p1", "name": "Old", "sort_order": 1, "created_at": 1}],
+        "tasks": [
+            {"id": "t1", "project_id": "p1", "title": "Build", "status": "doing", "priority": "high",
+             "sort_order": 1, "created_at": 1, "due_date": "2026-11-20"},
+            {"id": "t2", "project_id": "p1", "title": "Ship", "status": "done", "priority": "normal",
+             "sort_order": 2, "created_at": 1, "completed_at": 7}
+        ]
+    }"#;
+
+    #[test]
+    fn version_one_files_read_with_defaults() {
+        let file = ExportFile::parse(OLD).unwrap();
+        let project = &file.projects[0];
+        assert_eq!((project.theme_mode, project.theme_intensity, project.theme_grain), (ThemeMode::Auto, 50, 0));
+        assert_eq!(file.tasks[1].priority, Priority::NoPriority);
+        assert_eq!(file.tasks[1].completed_at, Some(7));
+        assert!(file.lanes.is_empty());
+    }
+
+    #[test]
+    fn a_file_reads_back_what_it_writes() {
+        let file = ExportFile::parse(OLD).unwrap();
+        assert_eq!(ExportFile::parse(&file.to_json()).unwrap(), file);
+    }
+
+    #[test]
+    fn bad_files_are_refused() {
+        for bad in [
+            "not json".to_string(),
+            "[]".to_string(),
+            OLD.replace("\"openboard\"", "\"other\""),
+            OLD.replace("\"version\": 1", "\"version\": 99"),
+            OLD.replace("\"version\": 1", "\"version\": -1"),
+            OLD.replace("2026-11-20", "2026-11-31"),
+            OLD.replace("\"Build\"", "\"  \""),
+            OLD.replace("\"t2\"", "\"t1\""),
+            OLD.replace("\"doing\"", "\"paused\""),
+            OLD.replace("\"title\": \"Ship\",", ""),
+            OLD.replace("\"completed_at\": 7", "\"completed_at\": 7.5"),
+        ] {
+            assert!(matches!(ExportFile::parse(&bad), Err(CoreError::Import { .. })), "{bad}");
+        }
+    }
+}

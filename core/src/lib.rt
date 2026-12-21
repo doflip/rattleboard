@@ -1,6 +1,12 @@
 #![dialect(Rust)]
 // Rattleboard core: projects, work items, labels, modules, history, claims.
-// Port target: vendor/openboard/core/src/{model,store,agent,search}.rs. See docs/PORTING.md.
+// Port of vendor/openboard/core/src. See docs/PORTING.md for what lands where.
+
+pub mod clock;
+pub mod error;
+pub mod json;
+pub mod model;
+pub mod transfer;
 
 pub fn version() -> &'static str {
     "0.0.1"

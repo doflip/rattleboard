@@ -1,0 +1,167 @@
+//! The edit clock: a hybrid logical clock that orders edits across devices.
+//!
+//! A clock reads `<wall ms, 13 digits>-<counter, 4 hex>-<device id>`, so comparing two clocks as
+//! strings orders them the same way as the edits they stand for. It never goes back, even when the
+//! system clock does, and moves past every clock it has seen from another device.
+
+use std::fmt;
+
+use crate::error::CoreError;
+
+/// How far ahead of this device's time an incoming clock may be.
+pub const MAX_AHEAD_MS: i64 = 24 * 60 * 60 * 1000;
+
+const MAX_COUNTER: u32 = 0xffff;
+
+/// Ordered by wall time, then counter, then device.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Clock {
+    pub wall: i64,
+    pub counter: u32,
+    pub device: String,
+}
+
+impl Clock {
+    pub fn parse(text: &str) -> Option<Clock> {
+        let mut parts = text.splitn(3, '-');
+        let wall_text = parts.next()?;
+        let counter_text = parts.next()?;
+        let device = parts.next()?;
+        if wall_text.len() != 13 || counter_text.len() != 4 || !is_device_id(device) {
+            return None;
+        }
+        let mut wall = 0i64;
+        for byte in wall_text.bytes() {
+            wall = wall * 10 + digit(byte, 10)? as i64;
+        }
+        let mut counter = 0u32;
+        for byte in counter_text.bytes() {
+            counter = counter * 16 + digit(byte, 16)?;
+        }
+        Some(Clock { wall, counter, device: device.to_string() })
+    }
+
+    /// The clock for a local edit made at `now`, after `last`, the latest clock this device gave or saw.
+    pub fn tick(last: Option<&Clock>, now: i64, device: &str) -> Clock {
+        let now = now.max(0);
+        match last {
+            Some(last) if last.wall >= now => Clock::after(last.wall, last.counter, device),
+            _ => Clock { wall: now, counter: 0, device: device.to_string() },
+        }
+    }
+
+    /// The clock this device moves to on taking `incoming` from another device at `now`: past both
+    /// `last` and `incoming`. An incoming clock more than `MAX_AHEAD_MS` ahead of `now` is refused.
+    pub fn receive(last: Option<&Clock>, incoming: &Clock, now: i64, device: &str) -> Result<Clock, CoreError> {
+        if incoming.wall - now > MAX_AHEAD_MS {
+            return Err(CoreError::invalid(format!(
+                "A change from device {} is dated more than a day ahead of this device's clock.",
+                incoming.device
+            )));
+        }
+        let now = now.max(0);
+        let latest = match last {
+            Some(last) if (last.wall, last.counter) > (incoming.wall, incoming.counter) => last,
+            _ => incoming,
+        };
+        Ok(if latest.wall >= now {
+            Clock::after(latest.wall, latest.counter, device)
+        } else {
+            Clock { wall: now, counter: 0, device: device.to_string() }
+        })
+    }
+
+    /// The next clock after `wall` and `counter`. A full counter moves on to the next millisecond.
+    fn after(wall: i64, counter: u32, device: &str) -> Clock {
+        if counter >= MAX_COUNTER {
+            Clock { wall: wall + 1, counter: 0, device: device.to_string() }
+        } else {
+            Clock { wall, counter: counter + 1, device: device.to_string() }
+        }
+    }
+}
+
+impl fmt::Display for Clock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:013}-{:04x}-{}", self.wall, self.counter, self.device)
+    }
+}
+
+/// OpenBoard's parser also takes a leading `+`, which no clock has.
+fn digit(byte: u8, base: u32) -> Option<u32> {
+    let value = match byte {
+        b'0'..=b'9' => byte - b'0',
+        b'a'..=b'f' => byte - b'a' + 10,
+        b'A'..=b'F' => byte - b'A' + 10,
+        _ => return None,
+    };
+    let value = value as u32;
+    if value < base { Some(value) } else { None }
+}
+
+/// A device id: 16 lowercase hex characters.
+pub fn is_device_id(text: &str) -> bool {
+    text.len() == 16 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HERE: &str = "aaaaaaaaaaaaaaaa";
+    const THERE: &str = "bbbbbbbbbbbbbbbb";
+
+    fn clock(wall: i64, counter: u32, device: &str) -> Clock {
+        Clock { wall, counter, device: device.to_string() }
+    }
+
+    #[test]
+    fn a_clock_reads_back_what_it_writes_and_sorts_as_text() {
+        let written = clock(1_765_551_234_567, 3, HERE).to_string();
+        assert_eq!(written, "1765551234567-0003-aaaaaaaaaaaaaaaa");
+        assert_eq!(Clock::parse(&written), Some(clock(1_765_551_234_567, 3, HERE)));
+
+        let ordered = [clock(999, 0xffff, THERE), clock(1000, 0, HERE), clock(1000, 1, HERE), clock(1000, 1, THERE)];
+        for i in 1..ordered.len() {
+            assert!(ordered[i - 1] < ordered[i]);
+            assert!(ordered[i - 1].to_string() < ordered[i].to_string());
+        }
+
+        for bad in [
+            "",
+            "1765551234567-0003",
+            "176555123456-0003-aaaaaaaaaaaaaaaa",
+            "1765551234567-3-aaaaaaaaaaaaaaaa",
+            "1765551234567-0003-AAAAAAAAAAAAAAAA",
+        ] {
+            assert_eq!(Clock::parse(bad), None);
+        }
+    }
+
+    #[test]
+    fn the_clock_never_goes_back() {
+        let first = Clock::tick(None, 5_000, HERE);
+        assert_eq!(first, clock(5_000, 0, HERE));
+        let second = Clock::tick(Some(&first), 5_000 - 3_600_000, HERE);
+        assert_eq!(second, clock(5_000, 1, HERE));
+        let third = Clock::tick(Some(&second), 5_000, HERE);
+        assert_eq!(third, clock(5_000, 2, HERE));
+        assert_eq!(Clock::tick(Some(&third), 6_000, HERE), clock(6_000, 0, HERE));
+        assert_eq!(Clock::tick(Some(&clock(7_000, 0xffff, HERE)), 7_000, HERE), clock(7_001, 0, HERE));
+    }
+
+    #[test]
+    fn a_peer_ahead_doesnt_win_every_clash() {
+        let now = 1_000_000;
+        let theirs = clock(now + 600_000, 0, THERE);
+        let seen = Clock::receive(None, &theirs, now, HERE).unwrap();
+        let mine = Clock::tick(Some(&seen), now + 1, HERE);
+        assert!(mine > theirs);
+        assert!(mine.to_string() > theirs.to_string());
+
+        let broken = clock(now + MAX_AHEAD_MS + 1, 0, THERE);
+        assert!(Clock::receive(None, &broken, now, HERE).is_err());
+        let last = clock(now, 5, HERE);
+        assert_eq!(Clock::receive(Some(&last), &clock(10, 0, THERE), now, HERE).unwrap(), clock(now, 6, HERE));
+    }
+}

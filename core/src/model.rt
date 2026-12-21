@@ -1,0 +1,849 @@
+//! The things a board is made of, with their JSON form and the rules for their text fields.
+
+use crate::error::CoreError;
+use crate::json::{Json, Value, json_record};
+
+/// The category of a lane. A task's status is always the status of the lane it sits in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskStatus {
+    Backlog,
+    Todo,
+    Doing,
+    Done,
+}
+
+impl TaskStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskStatus::Backlog => "backlog",
+            TaskStatus::Todo => "todo",
+            TaskStatus::Doing => "doing",
+            TaskStatus::Done => "done",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<TaskStatus> {
+        match value {
+            "backlog" => Some(TaskStatus::Backlog),
+            "todo" => Some(TaskStatus::Todo),
+            "doing" => Some(TaskStatus::Doing),
+            "done" => Some(TaskStatus::Done),
+            _ => None,
+        }
+    }
+
+    /// How people see it.
+    pub fn label(self) -> &'static str {
+        match self {
+            TaskStatus::Backlog => "Backlog",
+            TaskStatus::Todo => "To Do",
+            TaskStatus::Doing => "In Progress",
+            TaskStatus::Done => "Done",
+        }
+    }
+}
+
+impl Json for TaskStatus {
+    fn read(value: &Value) -> Result<TaskStatus, String> {
+        let text = String::read(value)?;
+        TaskStatus::parse(&text).ok_or_else(|| format!("unknown variant `{text}`"))
+    }
+
+    fn write(&self) -> Value {
+        Value::Text(self.as_str().to_string())
+    }
+}
+
+/// How urgent a task is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Priority {
+    NoPriority,
+    Low,
+    Medium,
+    High,
+    Urgent,
+}
+
+impl Priority {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Priority::NoPriority => "none",
+            Priority::Low => "low",
+            Priority::Medium => "medium",
+            Priority::High => "high",
+            Priority::Urgent => "urgent",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Priority> {
+        match value {
+            "none" => Some(Priority::NoPriority),
+            "low" => Some(Priority::Low),
+            "medium" => Some(Priority::Medium),
+            "high" => Some(Priority::High),
+            "urgent" => Some(Priority::Urgent),
+            _ => None,
+        }
+    }
+
+    /// How people see it.
+    pub fn display(self) -> &'static str {
+        match self {
+            Priority::NoPriority => "No priority",
+            Priority::Low => "Low",
+            Priority::Medium => "Medium",
+            Priority::High => "High",
+            Priority::Urgent => "Urgent",
+        }
+    }
+}
+
+impl Json for Priority {
+    fn read(value: &Value) -> Result<Priority, String> {
+        let text = String::read(value)?;
+        // Files from before format version 3 call this "normal".
+        if text == "normal" {
+            return Ok(Priority::NoPriority);
+        }
+        Priority::parse(&text).ok_or_else(|| format!("unknown variant `{text}`"))
+    }
+
+    fn write(&self) -> Value {
+        Value::Text(self.as_str().to_string())
+    }
+}
+
+/// Whether a project follows the system appearance or stays light or dark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ThemeMode {
+    Auto,
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThemeMode::Auto => "auto",
+            ThemeMode::Light => "light",
+            ThemeMode::Dark => "dark",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<ThemeMode> {
+        match value {
+            "auto" => Some(ThemeMode::Auto),
+            "light" => Some(ThemeMode::Light),
+            "dark" => Some(ThemeMode::Dark),
+            _ => None,
+        }
+    }
+}
+
+impl Json for ThemeMode {
+    fn read(value: &Value) -> Result<ThemeMode, String> {
+        let text = String::read(value)?;
+        ThemeMode::parse(&text).ok_or_else(|| format!("unknown variant `{text}`"))
+    }
+
+    fn write(&self) -> Value {
+        Value::Text(self.as_str().to_string())
+    }
+}
+
+/// What a sidebar pin points at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PinKind {
+    Task,
+    Cycle,
+    Module,
+}
+
+impl PinKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PinKind::Task => "task",
+            PinKind::Cycle => "cycle",
+            PinKind::Module => "module",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<PinKind> {
+        match value {
+            "task" => Some(PinKind::Task),
+            "cycle" => Some(PinKind::Cycle),
+            "module" => Some(PinKind::Module),
+            _ => None,
+        }
+    }
+}
+
+impl Json for PinKind {
+    fn read(value: &Value) -> Result<PinKind, String> {
+        let text = String::read(value)?;
+        PinKind::parse(&text).ok_or_else(|| format!("unknown variant `{text}`"))
+    }
+
+    fn write(&self) -> Value {
+        Value::Text(self.as_str().to_string())
+    }
+}
+
+/// How a work item links to another work item, or to an evidence URL or path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LinkKind {
+    Blocks,
+    Relates,
+    Evidence,
+}
+
+impl LinkKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LinkKind::Blocks => "blocks",
+            LinkKind::Relates => "relates",
+            LinkKind::Evidence => "evidence",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<LinkKind> {
+        match value {
+            "blocks" => Some(LinkKind::Blocks),
+            "relates" => Some(LinkKind::Relates),
+            "evidence" => Some(LinkKind::Evidence),
+            _ => None,
+        }
+    }
+}
+
+impl Json for LinkKind {
+    fn read(value: &Value) -> Result<LinkKind, String> {
+        let text = String::read(value)?;
+        LinkKind::parse(&text).ok_or_else(|| format!("unknown variant `{text}`"))
+    }
+
+    fn write(&self) -> Value {
+        Value::Text(self.as_str().to_string())
+    }
+}
+
+/// The type of a task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskKind {
+    Task,
+    Bug,
+    Feature,
+    Improvement,
+}
+
+impl TaskKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskKind::Task => "task",
+            TaskKind::Bug => "bug",
+            TaskKind::Feature => "feature",
+            TaskKind::Improvement => "improvement",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<TaskKind> {
+        match value {
+            "task" => Some(TaskKind::Task),
+            "bug" => Some(TaskKind::Bug),
+            "feature" => Some(TaskKind::Feature),
+            "improvement" => Some(TaskKind::Improvement),
+            _ => None,
+        }
+    }
+
+    /// How people see it.
+    pub fn display(self) -> &'static str {
+        match self {
+            TaskKind::Task => "Task",
+            TaskKind::Bug => "Bug",
+            TaskKind::Feature => "Feature",
+            TaskKind::Improvement => "Improvement",
+        }
+    }
+}
+
+impl Json for TaskKind {
+    fn read(value: &Value) -> Result<TaskKind, String> {
+        let text = String::read(value)?;
+        TaskKind::parse(&text).ok_or_else(|| format!("unknown variant `{text}`"))
+    }
+
+    fn write(&self) -> Value {
+        Value::Text(self.as_str().to_string())
+    }
+}
+
+/// Where an agent is with a task. `Working` and `Blocked` hold it: no other agent can claim it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AgentSession {
+    None,
+    Working,
+    Blocked,
+    Idle,
+}
+
+impl AgentSession {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentSession::None => "",
+            AgentSession::Working => "working",
+            AgentSession::Blocked => "blocked",
+            AgentSession::Idle => "idle",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<AgentSession> {
+        match value {
+            "" => Some(AgentSession::None),
+            "working" => Some(AgentSession::Working),
+            "blocked" => Some(AgentSession::Blocked),
+            "idle" => Some(AgentSession::Idle),
+            _ => None,
+        }
+    }
+
+    /// Whether an agent in this session holds the task.
+    pub fn holds(self) -> bool {
+        matches!(self, AgentSession::Working | AgentSession::Blocked)
+    }
+}
+
+impl Json for AgentSession {
+    fn read(value: &Value) -> Result<AgentSession, String> {
+        let text = String::read(value)?;
+        AgentSession::parse(&text).ok_or_else(|| format!("unknown variant `{text}`"))
+    }
+
+    fn write(&self) -> Value {
+        Value::Text(self.as_str().to_string())
+    }
+}
+
+pub const DEFAULT_THEME_INTENSITY: i64 = 50;
+pub const MAX_THEME_COLORS: usize = 3;
+/// The longest agent name, in characters.
+pub const MAX_AGENT_NAME: usize = 32;
+/// Most characters a claim key may have.
+pub const MAX_CLAIM_KEY: usize = 64;
+pub const PROJECT_COLORS: [&str; 8] = ["indigo", "blue", "teal", "green", "orange", "pink", "purple", "red"];
+pub const DEFAULT_PROJECT_ICON: &str = "folder";
+
+/// A board.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub notes: String,
+    pub archived: bool,
+    pub sort_order: i64,
+    pub created_at: i64,
+    /// Short uppercase prefix for task ids, like `WEB` in `WEB-12`.
+    pub key: String,
+    pub icon: String,
+    /// Color token, like `indigo`.
+    pub color: String,
+    /// Up to three `#RRGGBB` colors. Empty uses the project color.
+    pub theme_colors: Vec<String>,
+    pub theme_mode: ThemeMode,
+    /// 0 to 100.
+    pub theme_intensity: i64,
+    /// 0 to 100.
+    pub theme_grain: i64,
+}
+
+json_record!(Project {
+    id,
+    name,
+    notes = String::new(),
+    archived = false,
+    sort_order,
+    created_at,
+    key = String::new(),
+    icon = String::new(),
+    color = String::new(),
+    theme_colors = Vec::new(),
+    theme_mode = ThemeMode::Auto,
+    theme_intensity = DEFAULT_THEME_INTENSITY,
+    theme_grain = 0,
+});
+
+/// A task, cycle, or module pinned to the top of its project's page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pin {
+    pub id: String,
+    pub project_id: String,
+    pub kind: PinKind,
+    pub item_id: String,
+    pub sort_order: i64,
+}
+
+json_record!(Pin {
+    id,
+    project_id,
+    kind,
+    item_id,
+    sort_order,
+});
+
+/// A work item tied to an item outside the board by a connector: a GitHub issue, a Linear ticket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutsideLink {
+    pub id: String,
+    pub task_id: String,
+    pub connector: String,
+    /// The item's id over there, like `owner/repo#24`.
+    pub outside_id: String,
+    pub url: String,
+    /// What both sides last agreed on: a JSON object the connector writes.
+    pub agreed: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+json_record!(OutsideLink {
+    id,
+    task_id,
+    connector,
+    outside_id,
+    url = String::new(),
+    agreed = String::new(),
+    created_at,
+    updated_at = 0,
+});
+
+/// A link from a work item to another (`blocks`, `relates`) or to a URL or path (`evidence`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemLink {
+    pub id: String,
+    pub source_item: String,
+    pub kind: LinkKind,
+    pub target_item: Option<String>,
+    pub target_ref: Option<String>,
+    pub created_at: i64,
+}
+
+json_record!(ItemLink {
+    id,
+    source_item,
+    kind,
+    target_item = None,
+    target_ref = None,
+    created_at,
+});
+
+/// A time box for a project, from `start_date` to `end_date` inclusive (both `YYYY-MM-DD`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cycle {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub sort_order: i64,
+}
+
+json_record!(Cycle {
+    id,
+    project_id,
+    name,
+    start_date,
+    end_date,
+    sort_order,
+});
+
+/// A larger piece of work inside a project that groups tasks, like an epic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Module {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub description: String,
+    pub sort_order: i64,
+    pub archived: bool,
+}
+
+json_record!(Module {
+    id,
+    project_id,
+    name,
+    description = String::new(),
+    sort_order,
+    archived = false,
+});
+
+/// A label that tasks of one project can have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskLabel {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub color: String,
+    pub sort_order: i64,
+}
+
+json_record!(TaskLabel {
+    id,
+    project_id,
+    name,
+    color,
+    sort_order,
+});
+
+/// A column of a board.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lane {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub status: TaskStatus,
+    pub sort_order: i64,
+}
+
+json_record!(Lane {
+    id,
+    project_id,
+    name,
+    status,
+    sort_order,
+});
+
+/// A work item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskItem {
+    pub id: String,
+    pub project_id: String,
+    /// Empty in files from before lanes existed; import then picks a lane by status.
+    pub lane_id: String,
+    /// Per-project sequence number, shown as `KEY-number`. Never reused.
+    pub number: i64,
+    pub title: String,
+    pub notes: String,
+    pub status: TaskStatus,
+    pub priority: Priority,
+    /// `YYYY-MM-DD`, with no time zone.
+    pub due_date: Option<String>,
+    pub sort_order: i64,
+    pub created_at: i64,
+    pub completed_at: Option<i64>,
+    /// Full Git commit hash.
+    pub commit_id: Option<String>,
+    /// The commit's ISO 8601 timestamp with timezone.
+    pub commit_date: Option<String>,
+    pub label_ids: Vec<String>,
+    pub kind: TaskKind,
+    pub cycle_id: Option<String>,
+    pub module_id: Option<String>,
+    pub archived_at: Option<i64>,
+    /// The agent that holds the task or held it last. Empty when no agent took it.
+    pub agent: String,
+    pub agent_session: AgentSession,
+    /// The key of the claim that holds the task. Never exported: a claim in a file is stale.
+    pub agent_claim: String,
+}
+
+json_record!(TaskItem {
+    id,
+    project_id,
+    lane_id = String::new(),
+    number = 0,
+    title,
+    notes = String::new(),
+    status,
+    priority,
+    due_date = None,
+    sort_order,
+    created_at,
+    completed_at = None,
+    commit_id = None,
+    commit_date = None,
+    label_ids = Vec::new(),
+    kind = TaskKind::Task,
+    cycle_id = None,
+    module_id = None,
+    archived_at = None,
+    agent = String::new(),
+    agent_session = AgentSession::None,
+    agent_claim = String::new() => |_: &String| false,
+});
+
+/// One change to a task, for its history. Values are the text people see, so the history reads the same after the things it names are renamed or deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskChange {
+    pub task_id: String,
+    pub at: i64,
+    pub field: String,
+    pub old_value: String,
+    pub new_value: String,
+    pub actor: String,
+    /// Empty for an edit made here, else `applied`, `older`, `refused` or `renumbered`.
+    pub outcome: String,
+    /// This entry's number in this store. Export files leave it out.
+    pub seq: i64,
+}
+
+json_record!(TaskChange {
+    task_id,
+    at,
+    field,
+    old_value = String::new(),
+    new_value = String::new(),
+    actor = String::new(),
+    outcome = String::new(),
+    seq = 0 => |seq: &i64| *seq != 0,
+});
+
+impl TaskItem {
+    /// Moving into Done stamps the completion time; moving out of Done clears it.
+    pub fn with_status(self, status: TaskStatus, now: i64) -> TaskItem {
+        let completed_at = match (self.status, status) {
+            (TaskStatus::Done, TaskStatus::Done) => self.completed_at,
+            (_, TaskStatus::Done) => Some(now),
+            _ => None,
+        };
+        TaskItem { status, completed_at, ..self }
+    }
+}
+
+/// Theme colors as stored: `#RRGGBB` in upper case, at most three.
+pub fn normalized_theme_colors(colors: &[String]) -> Result<Vec<String>, CoreError> {
+    if colors.len() > MAX_THEME_COLORS {
+        return Err(CoreError::invalid(format!("A theme has at most {MAX_THEME_COLORS} colors.")));
+    }
+    let mut normalized = Vec::new();
+    for color in colors {
+        let color = color.trim().to_ascii_uppercase();
+        let bytes = color.as_bytes();
+        if bytes.len() != 7 || bytes[0] != b'#' || !bytes.iter().skip(1).all(|b| b.is_ascii_hexdigit()) {
+            return Err(CoreError::invalid(format!("'{color}' is not a #RRGGBB color.")));
+        }
+        normalized.push(color);
+    }
+    Ok(normalized)
+}
+
+/// Initials of a multi-word name, else the first three letters: "Personal Website" -> "PW", "Website" -> "WEB".
+pub fn suggested_key(name: &str) -> String {
+    let words: Vec<&str> = name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let raw: String = if words.len() == 1 {
+        words[0].chars().take(3).collect()
+    } else {
+        words.iter().filter_map(|word| word.chars().next()).take(5).collect()
+    };
+    let key = raw.to_ascii_uppercase();
+    if key.starts_with(|c: char| c.is_ascii_alphabetic()) { key } else { "PRJ".to_string() }
+}
+
+pub fn normalized_key(value: &str) -> Result<String, CoreError> {
+    let key = value.trim().to_ascii_uppercase();
+    let valid = (1..=5).contains(&key.len())
+        && key.starts_with(|c: char| c.is_ascii_alphabetic())
+        && key.chars().all(|c| c.is_ascii_alphanumeric());
+    if valid {
+        Ok(key)
+    } else {
+        Err(CoreError::invalid("A project key is 1 to 5 letters or digits and starts with a letter.".to_string()))
+    }
+}
+
+/// 1 to `longest` letters, digits, dots, dashes, or underscores.
+fn is_name(text: &str, longest: usize) -> bool {
+    !text.is_empty()
+        && text.len() <= longest
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+/// A claim key as given back by an agent, compared as given.
+pub fn normalize_claim_key(value: &str) -> Result<String, CoreError> {
+    let key = value.trim();
+    if !is_name(key, MAX_CLAIM_KEY) {
+        return Err(CoreError::invalid(format!(
+            "'{key}' is not a claim key: pass back the claim that claim_task returned."
+        )));
+    }
+    Ok(key.to_string())
+}
+
+/// An agent name in its stored form: trimmed and lowercase.
+pub fn normalize_agent(value: &str) -> Result<String, CoreError> {
+    let name = value.trim().to_lowercase();
+    if !is_name(&name, MAX_AGENT_NAME) {
+        return Err(CoreError::invalid(format!(
+            "'{}' is not an agent name: use 1 to {MAX_AGENT_NAME} letters, digits, '.', '-', or '_', like claude.",
+            value.trim()
+        )));
+    }
+    Ok(name)
+}
+
+pub fn required_text(value: &str, field: &str) -> Result<String, CoreError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::invalid(format!("{field} cannot be empty.")));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn validate_cycle_dates(start: &str, end: &str) -> Result<(), CoreError> {
+    validate_date(start)?;
+    validate_date(end)?;
+    if start > end {
+        return Err(CoreError::invalid("A cycle must end on or after the day it starts.".to_string()));
+    }
+    Ok(())
+}
+
+pub fn validate_commit_metadata(id: Option<&str>, date: Option<&str>) -> Result<(), CoreError> {
+    let (id, date) = match (id, date) {
+        (None, None) => return Ok(()),
+        (Some(id), Some(date)) => (id, date),
+        _ => {
+            return Err(CoreError::invalid("A commit hash and its Git timestamp must be stored together.".to_string()));
+        }
+    };
+    if (id.len() != 40 && id.len() != 64) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(CoreError::invalid("A resolved commit requires its full Git hash.".to_string()));
+    }
+    let bytes = date.as_bytes();
+    if bytes.len() != 25
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+        || (bytes[19] != b'+' && bytes[19] != b'-')
+        || bytes[22] != b':'
+        || !bytes.iter().all(|b| *b < 128)
+    {
+        return Err(CoreError::invalid("A commit requires Git's exact ISO 8601 timestamp with timezone.".to_string()));
+    }
+    if !is_date(&bytes[0..10]) {
+        let day: String = date.chars().take(10).collect();
+        return Err(not_a_date(&day));
+    }
+    for (start, max) in [(11, 23), (14, 59), (17, 59), (20, 23), (23, 59)] {
+        match number(&bytes[start..start + 2]) {
+            Some(n) if n <= max => {}
+            _ => return Err(CoreError::invalid("Invalid commit timestamp.".to_string())),
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_date(value: &str) -> Result<(), CoreError> {
+    if is_date(value.as_bytes()) { Ok(()) } else { Err(not_a_date(value)) }
+}
+
+fn not_a_date(value: &str) -> CoreError {
+    CoreError::invalid(format!("'{value}' is not a date in YYYY-MM-DD form."))
+}
+
+fn is_date(bytes: &[u8]) -> bool {
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    match (number(&bytes[0..4]), number(&bytes[5..7]), number(&bytes[8..10])) {
+        (Some(year), Some(month), Some(day)) => {
+            (1..=12).contains(&month) && day >= 1 && day <= days_in_month(year, month)
+        }
+        _ => false,
+    }
+}
+
+/// The value of a few ASCII digits.
+fn number(digits: &[u8]) -> Option<u32> {
+    let mut value = 0u32;
+    for &byte in digits {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value * 10 + (byte - b'0') as u32;
+    }
+    Some(value)
+}
+
+fn days_in_month(year: u32, month: u32) -> u32 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates() {
+        for date in ["2026-01-31", "2024-02-29", "2000-02-29", "2026-12-01"] {
+            assert!(validate_date(date).is_ok(), "{date}");
+        }
+        for date in [
+            "", "2026-1-01", "2026/01/01", "2026-13-01", "2026-00-10", "2025-02-29", "1900-02-29", "2026-04-31",
+            "abcd-ef-gh", "2026-01-00",
+        ] {
+            assert!(validate_date(date).is_err(), "{date}");
+        }
+        assert!(validate_cycle_dates("2026-01-02", "2026-01-02").is_ok());
+        assert!(validate_cycle_dates("2026-01-02", "2026-01-01").is_err());
+    }
+
+    #[test]
+    fn commit_metadata() {
+        let id = "a".repeat(40);
+        let check = |date: &str| validate_commit_metadata(Some(id.as_str()), Some(date)).is_ok();
+        assert!(check("2026-11-20T10:30:00+01:00"));
+        for bad in ["2026-11-31T10:30:00+01:00", "2026-11-20T24:30:00+01:00", "2026-11-20T10:30:00Z", "2026-11-20"] {
+            assert!(!check(bad), "{bad}");
+        }
+        assert!(validate_commit_metadata(None, None).is_ok());
+        assert!(validate_commit_metadata(Some(id.as_str()), None).is_err());
+        assert!(validate_commit_metadata(Some("abc"), Some("2026-11-20T10:30:00+01:00")).is_err());
+    }
+
+    #[test]
+    fn keys_and_names() {
+        for (name, key) in [
+            ("Personal Website", "PW"), ("website", "WEB"), ("A b c d e f g", "ABCDE"), ("Ремонт", "PRJ"),
+            ("2026 plans", "PRJ"), ("", "PRJ"),
+        ] {
+            assert_eq!(suggested_key(name), key);
+        }
+        assert_eq!(normalized_key(" web2 ").unwrap(), "WEB2");
+        for bad in ["", "TOOLONG", "2WEB", "WE-B"] {
+            assert!(normalized_key(bad).is_err(), "{bad}");
+        }
+        assert_eq!(normalize_agent(" Claude-Code ").unwrap(), "claude-code");
+        assert!(normalize_agent("two words").is_err());
+        assert!(normalize_agent(&"a".repeat(33)).is_err());
+        assert_eq!(normalize_claim_key(" Ab.1 ").unwrap(), "Ab.1");
+        assert_eq!(required_text("  Launch  ", "Name").unwrap(), "Launch");
+        assert!(required_text("   ", "Name").is_err());
+    }
+
+    #[test]
+    fn theme_colors() {
+        assert_eq!(normalized_theme_colors(&[" #a1b2c3".to_string()]).unwrap(), ["#A1B2C3".to_string()]);
+        for bad in ["a1b2c3", "#a1b2c", "#a1b2cg", "#éééa"] {
+            assert!(normalized_theme_colors(&[bad.to_string()]).is_err(), "{bad}");
+        }
+        assert!(normalized_theme_colors(&["#000000".to_string(), "#000000".to_string(), "#000000".to_string(), "#000000".to_string()]).is_err());
+    }
+
+    #[test]
+    fn status_stamps_completion() {
+        let text = "{\"id\":\"t\",\"project_id\":\"p\",\"title\":\"A\",\"status\":\"todo\",\"priority\":\"normal\",\"sort_order\":0,\"created_at\":1,\"agent_claim\":\"secret\"}";
+        let task = TaskItem::read(&Value::parse(text).unwrap()).unwrap();
+        assert_eq!(task.priority, Priority::NoPriority);
+        // Read, but never written.
+        assert_eq!(task.agent_claim, "secret");
+        assert!(!task.write().compact().contains("agent_claim"));
+        let done = task.with_status(TaskStatus::Done, 7).with_status(TaskStatus::Done, 9);
+        assert_eq!(done.completed_at, Some(7));
+        assert_eq!(done.with_status(TaskStatus::Todo, 9).completed_at, None);
+    }
+}

@@ -1,8 +1,15 @@
-load("@rattle//bazel:rules.bzl", "rattle_library")
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
 
 # Work-item model and the on-disk store. Start unproved; flip to verified per module as proofs land.
 rattle_library(
     name = "board",
     proved = False,
     deps = ["@rattle//library/std"],
+)
+
+rattle_test(
+    name = "board_test",
+    size = "small",
+    crate = ":board",
+    proved = False,
 )

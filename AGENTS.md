@@ -25,6 +25,7 @@ No GUI: Rattle only targets Linux executables.
 ## Building
 
 - Fast loop, no proofs: `vendor/rattle/rattle/build/rattle build --unproved` (supports `--watch`).
+- Tests: `bazel test //core:board_test`.
 - Full: `bazel build //cli:rattleboard` (Bazelisk via mise). Crates start `proved = False`;
   turn proofs on per crate as contracts land.
-- Data must stay compatible with OpenBoard's JSON export (format 10) so `import`/`export` round-trip.
+- Data must stay compatible with OpenBoard's JSON export (writes format 14, reads 1-14) so `import`/`export` round-trip.
