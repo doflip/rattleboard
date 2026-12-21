@@ -42,6 +42,16 @@ Reference: `vendor/openboard/core` (~18k lines of Rust). Target: `core/` (`board
   `+00:00` here, which OpenBoard can import.
 - Without a linked repository, the error doesn't point to Project Settings.
 
+## The GPUI experiment
+
+`apps/desktop` is a first app with a design of its own. It is paused: OpenBoard's GTK app is to run on this core
+instead. It has the projects, the board with drag and drop, the open task, search, and
+new projects and tasks, and shows what agents change as it happens. Text that someone types is saved when they pause
+or leave. If the board got another text meanwhile, the app asks which one to keep. An agent's change in the quarter of
+a second before a save can still be overwritten; the task's history has it.
+
+It lacks Git, claims, history and undo, the archive's list, editing labels, modules and links, import and export.
+
 ## The desktop app's server
 
 `rattleboard serve` (`cli/src/serve.rt`, `core/src/app.rt`) isn't in OpenBoard, whose apps link its core. It takes one

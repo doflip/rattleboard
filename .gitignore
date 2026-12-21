@@ -3,3 +3,4 @@
 /user.bazelrc
 /build/
 *.sqlite*
+/apps/target/
