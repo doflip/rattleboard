@@ -43,10 +43,9 @@ fn print(answer: &str) -> Result<(), String> {
 
 /// Runs one command line and gives what is left to print.
 fn run(args: &mut Vec<String>) -> Result<String, String> {
-    let store_path = match take_store_option(args)? {
-        Some(path) => path,
-        None => variable("RATTLEBOARD_STORE").unwrap_or_else(|| default_store()),
-    };
+    let given = take_store_option(args)?.or_else(|| variable("RATTLEBOARD_STORE"));
+    let is_default = given.is_none();
+    let store_path = given.unwrap_or_else(|| default_store());
     let command = parse_command(args).map_err(|error| error.to_string())?;
     let answer = match command {
         Command::Help => return Ok(GUIDE.trim_end().to_string()),
@@ -56,7 +55,8 @@ fn run(args: &mut Vec<String>) -> Result<String, String> {
             tools::call(&mut open(&store_path, may_create)?, tool, &options)
         }
         Command::Mcp => {
-            let mut store = open(&store_path, false)?;
+            // An agent's session may start before there is a board, and shouldn't have to start again.
+            let mut store = open(&store_path, is_default)?;
             store.set_actor("mcp");
             mcp::serve(&mut store)?;
             return Ok(String::new());
@@ -74,8 +74,8 @@ fn run(args: &mut Vec<String>) -> Result<String, String> {
     answer.map(|value| value.pretty()).map_err(|error| error.to_string())
 }
 
-/// Only the commands a new board starts with make the file: for any other, a missing one is most
-/// likely a typo.
+/// Only the commands a new board starts with make the file, and `mcp` at the default path: for any
+/// other, a missing one is most likely a typo.
 fn open(path: &str, may_create: bool) -> Result<Store, String> {
     if !may_create && !Path::new(path).exists() {
         return Err(format!(
