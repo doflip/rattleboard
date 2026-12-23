@@ -1,0 +1,7 @@
+# The Rattle sources this repo builds with, and the compiler bootstrapped from them.
+# Read by scripts/setup.sh, scripts/fetch-compiler.sh and .github/workflows/proofs.yml.
+RATTLE_REPO=https://github.com/anthropics/rattle
+RATTLE_COMMIT=3237c1496bb7566637d2bacf51c67d8c984d4e56
+# A release of this repo that holds the compiler as the asset `rattle`.
+COMPILER_URL=https://github.com/doflip/rattleboard/releases/download/rattle-3237c14/rattle
+COMPILER_SHA256=f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0

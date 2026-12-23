@@ -1,0 +1,40 @@
+# Checks the proofs of claims, numbers, json and journal with the compiler that scripts/rattle.lock names.
+name: Proofs
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proofs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  proofs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch Rattle's sources
+        run: scripts/setup.sh --rattle-only
+
+      - name: Fetch the compiler
+        run: scripts/fetch-compiler.sh
+
+      # Rattle's std library is proved once per Rattle commit; later runs take it from here.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/bazel-disk
+          key: proofs-${{ hashFiles('scripts/rattle.lock', 'MODULE.bazel.lock') }}-${{ github.sha }}
+          restore-keys: |
+            proofs-${{ hashFiles('scripts/rattle.lock', 'MODULE.bazel.lock') }}-
+
+      # The runner's `bazel` is Bazelisk, which takes the version from .bazelversion.
+      - name: Prove
+        run: bazel build --disk_cache=~/.cache/bazel-disk //claims //numbers //json //journal

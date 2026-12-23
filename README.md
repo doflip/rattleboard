@@ -1,30 +1,76 @@
 # Rattleboard
 
-A port of [OpenBoard](https://github.com/igorsyrbu/openboard)'s core, CLI and MCP server to
-[Rattle](https://github.com/anthropics/rattle), a verified Rust-like language. Linux x86-64 only.
+Rattleboard is a local project board for people and AI coding agents. It combines a verified Rattle core,
+a Linux GTK desktop app, a command-line interface, and an MCP server.
 
-## Setup
+This is a public beta for Linux x86-64. Sync and external connectors are not yet implemented.
 
-Needs x86-64 Linux with AVX2, gcc, [mise](https://mise.jdx.dev), ~10 GB disk, and 32 GiB RAM for
-the one-time compiler bootstrap.
+[![Proofs](https://github.com/doflip/rattleboard/actions/workflows/proofs.yml/badge.svg)](https://github.com/doflip/rattleboard/actions/workflows/proofs.yml)
+
+## What it does
+
+- Projects, lanes, tasks, labels, modules, priorities, due dates, history and undo.
+- Task claims shared by agents and people.
+- Git repositories and task commits.
+- Links and evidence between tasks.
+- OpenBoard-compatible JSON import/export.
+- A stdio MCP server for coding agents.
+- A GTK 4 desktop app with local, on-disk data.
+
+## Requirements
+
+- Linux x86-64 with AVX2.
+- GCC.
+- `mise`.
+- About 10 GB disk for the source and toolchain setup.
+- GTK 4.12 or newer for the desktop app.
+
+## Build from source
 
 ```sh
-scripts/setup.sh       # clones vendor/, installs rust + bazelisk, adds the musl target
-scripts/bootstrap.sh   # builds the Rattle compiler: 4-6 hours, logs to build/bootstrap.log
-bazel build //cli:rattleboard
+scripts/setup.sh
+scripts/fetch-compiler.sh
+mise exec -- bazel build //cli:rattleboard
 ```
 
-See [AGENTS.md](AGENTS.md) for layout and conventions, [docs/PORTING.md](docs/PORTING.md) for the plan.
+Run the CLI:
 
-## Log
+```sh
+./bazel-bin/cli/rattleboard help
+./bazel-bin/cli/rattleboard projects
+```
 
-- **2026-12-20** Started the port: layout, setup scripts, the Rattle compiler bootstrapped.
-- **2026-12-21** Core in Rattle: data model, export format, on-disk store with its log, edits, import and export,
-  search, History restore, the `rattleboard` command and its MCP server. Proved: claims, task numbers, JSON reading and
-  writing, and replaying the log. Projects link to Git repositories and tasks to commits.
-- **2026-12-21** `rattleboard serve` for desktop apps; a GPUI app, started and paused.
-- **2026-12-21** The app: OpenBoard's GTK 4 app for Linux, copied and renamed, running on the Rattle core through
-  `apps/openboard-core`, with results checked against OpenBoard's core on random edits. Added screens the Linux app
-  lacks, after OpenBoard's Mac app: Git commits, links between tasks with Blocked marks, and History restore.
-- **2026-12-21** Decided: the app stays independent of any Linux distribution, so no Omarchy theme colours.
-  Sync, connectors, `import-file`, swimlanes and mobile stay out for now (see [docs/PORTING.md](docs/PORTING.md)).
+Run the tests:
+
+```sh
+mise exec -- bazel test //json:json_test //journal:journal_test //core:board_test //cli:rattleboard_test
+mise exec -- bazel build //claims //numbers //json //journal
+cargo test --manifest-path apps/Cargo.toml --workspace
+```
+
+The desktop app can be installed into `~/.local`:
+
+```sh
+cd apps/gtk
+./install.sh
+```
+
+## MCP
+
+Add Rattleboard to Claude Code:
+
+```sh
+claude mcp add rattleboard -- rattleboard mcp
+```
+
+The board uses `~/.local/share/Rattleboard/Rattleboard.jsonl` by default. Set `RATTLEBOARD_STORE` or pass `--store` to use a separate board.
+
+See [docs/MAP.md](docs/MAP.md) for the architecture and [docs/PORTING.md](docs/PORTING.md) for implementation and compatibility status.
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) before making changes. Rattle and AnTT-specific rules apply to `.rt`, `specs/`, and `proofs/` files.
+
+## License
+
+MIT, see [LICENSE](LICENSE). `apps/gtk/` is copied from OpenBoard under its own MIT license.

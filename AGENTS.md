@@ -30,7 +30,7 @@ The desktop apps in `apps/` are Rust; they have no rules or data of their own.
 - Rattle is not Rust, AnTT is not Lean. Read `.claude/skills/rattle/SKILL.md` before any `.rt`,
   `specs/` or `proofs/` work, and `.claude/skills/antt/SKILL.md` before any `.antt`.
 - The compiler must exist at `vendor/rattle/rattle/build/rattle`. If it doesn't, do not start
-  `scripts/bootstrap.sh` yourself: it takes 4-6 hours and ~32 GiB; ask first.
+  `scripts/bootstrap.sh` yourself: it takes 4-6 hours and ~32 GiB; ask first. `scripts/fetch-compiler.sh` downloads it in seconds.
 
 ## Building
 

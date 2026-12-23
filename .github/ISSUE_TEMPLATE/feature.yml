@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest an improvement to Rattleboard
+labels: [Feature]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: User need
+      description: What should a user or agent be able to do?
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected behavior
+      description: Include public CLI/MCP/app behavior and edge cases.
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope and compatibility
+      description: What should remain unchanged, and what could break compatibility?
