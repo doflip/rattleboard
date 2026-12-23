@@ -1,0 +1,58 @@
+name: Beta release
+
+on:
+  push:
+    tags:
+      - "v*-beta.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify beta tag
+        shell: bash
+        run: |
+          test "${GITHUB_REF_TYPE}" = "tag"
+          case "${GITHUB_REF_NAME}" in v*-beta.*) ;; *) exit 1 ;; esac
+
+      - name: Install toolchain
+        uses: jdx/mise-action@v2
+
+      - name: Fetch sources and toolchain
+        run: |
+          scripts/setup.sh --rattle-only
+          scripts/fetch-compiler.sh
+
+      - name: Build CLI
+        run: |
+          mise exec -- bazel build //cli:rattleboard
+          cp bazel-bin/cli/rattleboard rattleboard
+          sha256sum rattleboard > rattleboard.sha256
+
+      - name: Run proof and test suites
+        run: |
+          mise exec -- bazel build //claims //numbers //json //journal
+          mise exec -- bazel test //json:json_test //journal:journal_test //core:board_test //cli:rattleboard_test
+
+      - name: Smoke test CLI
+        run: |
+          ./rattleboard version
+          ./rattleboard help >/dev/null
+
+      - name: Publish prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: true
+          generate_release_notes: true
+          files: |
+            rattleboard
+            rattleboard.sha256
