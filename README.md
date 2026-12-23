@@ -1,5 +1,7 @@
 # Rattleboard
 
+[![Proofs](https://github.com/doflip/rattleboard/actions/workflows/proofs.yml/badge.svg?branch=main)](https://github.com/doflip/rattleboard/actions/workflows/proofs.yml)
+
 Rattleboard is a local project board for people and AI coding agents. It combines a verified Rattle core,
 a Linux GTK desktop app, a command-line interface, and an MCP server.
 
