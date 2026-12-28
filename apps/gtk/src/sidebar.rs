@@ -52,7 +52,19 @@ pub fn build(app: &A) {
         }
         None => brand.append(&ui::icon("kanban")),
     }
-    brand.append(&ui::lbl("Rattleboard", "brand"));
+    // The credit sits by the name like a trademark sign.
+    let name = ui::hbox(1);
+    name.append(&ui::lbl("Rattleboard", "brand"));
+    let a = app.clone();
+    let credit = ui::button(
+        &ui::glyph(Glyph::Icon("info"), 11),
+        "bare dim credit",
+        "Based on OpenBoard, the original project by igorsyrbu and contributors.\nClick to open it on GitHub.",
+        move || crate::links::launch(&a, "https://github.com/igorsyrbu/openboard"),
+    );
+    credit.set_valign(gtk::Align::Start);
+    name.append(&credit);
+    brand.append(&name);
     top.append(&brand);
     let handle = gtk::WindowHandle::new();
     handle.set_child(Some(&top));
