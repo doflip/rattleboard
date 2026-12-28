@@ -951,6 +951,11 @@ fn draw_icon(name: &str, cr: &cairo::Context) {
             poly(cr, &[(8.0, 5.0), (8.0, 8.6)]);
             circle(cr, 8.0, 10.8, 0.3);
         }
+        "info" => {
+            circle(cr, 8.0, 8.0, 5.8);
+            poly(cr, &[(8.0, 7.6), (8.0, 11.0)]);
+            circle(cr, 8.0, 5.2, 0.3);
+        }
         "filter" => {
             poly(cr, &[(3.0, 5.0), (13.0, 5.0)]);
             poly(cr, &[(5.0, 8.0), (11.0, 8.0)]);

@@ -42,7 +42,7 @@ fn address(reference: &str) -> Option<String> {
     }
 }
 
-fn launch(app: &A, uri: &str) {
+pub fn launch(app: &A, uri: &str) {
     let (a, shown) = (app.clone(), uri.to_string());
     gtk::UriLauncher::new(uri).launch(Some(&app.win), gio::Cancellable::NONE, move |opened| {
         if let Err(error) = opened {
