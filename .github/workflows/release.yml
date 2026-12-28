@@ -34,16 +34,25 @@ jobs:
           scripts/setup.sh --rattle-only
           scripts/fetch-compiler.sh
 
+      # The proofs that proofs.yml saved on main. Bazel takes a proof from here only if nothing it was
+      # made from has changed, and proves the rest again.
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/bazel-disk
+          key: proofs-${{ hashFiles('scripts/rattle.lock', 'MODULE.bazel.lock') }}-${{ github.sha }}
+          restore-keys: |
+            proofs-${{ hashFiles('scripts/rattle.lock', 'MODULE.bazel.lock') }}-
+
       - name: Build CLI
         run: |
-          mise exec -- bazel build //cli:rattleboard
+          mise exec -- bazel build --disk_cache=~/.cache/bazel-disk //cli:rattleboard
           cp bazel-bin/cli/rattleboard rattleboard
           sha256sum rattleboard > rattleboard.sha256
 
       - name: Run proof and test suites
         run: |
-          mise exec -- bazel build //claims //numbers //json //journal
-          mise exec -- bazel test //json:json_test //journal:journal_test //core:board_test //cli:rattleboard_test
+          mise exec -- bazel build --disk_cache=~/.cache/bazel-disk //claims //numbers //json //journal
+          mise exec -- bazel test --disk_cache=~/.cache/bazel-disk //json:json_test //journal:journal_test //core:board_test //cli:rattleboard_test
 
       - name: Smoke test CLI
         run: |
