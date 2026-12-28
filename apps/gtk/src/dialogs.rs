@@ -498,6 +498,9 @@ pub fn settings(app: &A) {
     body.append(&path);
     body.append(&ui::lbl("A JSON backup is written to Backups beside it once a day.", "dim small"));
 
+    body.append(&ui::lbl("Updates", "strong"));
+    body.append(&crate::update::section(app));
+
     let archived: Vec<Project> =
         app.store.projects(true).unwrap_or_default().into_iter().filter(|p| p.archived).collect();
     if !archived.is_empty() {
