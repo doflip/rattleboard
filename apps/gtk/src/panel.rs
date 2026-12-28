@@ -24,6 +24,8 @@ struct What {
 pub struct Key {
     what: What,
     title: gtk::Entry,
+    /// The title last put in the field or saved from it: other text there is someone's unsaved edit.
+    known_title: String,
     notes: gtk::TextView,
     /// Who holds the item, redrawn in place: a claim mustn't rebuild the panel under unsaved notes.
     agent: (String, AgentSession),
@@ -144,11 +146,15 @@ pub fn build(app: &A) {
     // The same item with nothing else changed: keep the widgets, so typing and focus survive, and
     // only take in a title or notes that changed elsewhere (an agent) while the field is idle.
     // `Some(slot)` when the same item stays and only who holds it changed; `Some(None)` when nothing did.
-    let same = match app.panel_key.borrow().as_ref() {
+    let same = match app.panel_key.borrow_mut().as_mut() {
         Some(shown) if shown.what == what => {
             // An entry's focus is on the text inside it, so its own `has_focus` is always false.
-            if shown.title.focus_child().is_none() && shown.title.text() != title {
+            let editing = shown.title.focus_child().is_some() && shown.title.text() != shown.known_title;
+            if !editing && shown.title.text() != title {
                 shown.title.set_text(&title);
+            }
+            if shown.title.text() == title {
+                shown.known_title = title.clone();
             }
             if !shown.notes.has_focus() && notes_text(&shown.notes) != notes {
                 shown.notes.buffer().set_text(&notes);
@@ -411,5 +417,12 @@ pub fn build(app: &A) {
     }
 
     app.panel.append(&body);
-    app.panel_key.replace(Some(Key { what, title: title_field, notes: notes_view, agent, agent_slot }));
+    app.panel_key.replace(Some(Key {
+        what,
+        title: title_field,
+        known_title: title.clone(),
+        notes: notes_view,
+        agent,
+        agent_slot,
+    }));
 }
