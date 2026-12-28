@@ -1,3 +1,5 @@
+# Builds the `rattleboard` command and the app, checks the package, and attaches both to a prerelease.
+# Run by hand on a branch, it does all but publish: the package is then on the run's page.
 name: Beta release
 
 on:
@@ -19,9 +21,9 @@ jobs:
           fetch-depth: 0
 
       - name: Verify beta tag
+        if: github.ref_type == 'tag'
         shell: bash
         run: |
-          test "${GITHUB_REF_TYPE}" = "tag"
           case "${GITHUB_REF_NAME}" in v*-beta.*) ;; *) exit 1 ;; esac
 
       - name: Install toolchain
@@ -48,7 +50,33 @@ jobs:
           ./rattleboard version
           ./rattleboard help >/dev/null
 
+      - name: GTK 4
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-4-dev xvfb
+
+      - name: Test and build the app
+        run: |
+          export RATTLEBOARD_BIN="$PWD/rattleboard"
+          mise exec -- cargo test --locked --manifest-path apps/Cargo.toml -p rattleboard-client -p openboard-core -p rattleboard-app
+          mise exec -- cargo build --release --locked --manifest-path apps/Cargo.toml -p rattleboard-app
+
+      - name: Pack
+        run: |
+          version=dev
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version="${GITHUB_REF_NAME#v}"; fi
+          scripts/package.sh "$version" rattleboard apps/target/release/rattleboard-app
+
+      - name: Install the package and start the app
+        run: scripts/smoke-package.sh dist/rattleboard-*-linux-x86_64.tar.gz
+
+      - name: Keep the package of a trial run
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rattleboard-trial
+          path: dist/
+
       - name: Publish prerelease
+        if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
           prerelease: true
@@ -56,3 +84,4 @@ jobs:
           files: |
             rattleboard
             rattleboard.sha256
+            dist/*
