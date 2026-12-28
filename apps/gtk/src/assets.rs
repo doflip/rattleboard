@@ -80,10 +80,13 @@ pub fn set_icon(name: &str) -> std::io::Result<()> {
     std::fs::write(path, bytes)
 }
 
-/// The first run of a bare binary puts the chosen (or default) icon in place; a chosen one stays.
+/// Puts the chosen (or default) icon in place at each start, unless it is there already: a first run
+/// has none, and an update may have redrawn it.
 pub fn ensure_icon(chosen: &str) {
-    if !icon_path().exists() {
-        let _ = set_icon(if chosen.is_empty() { DEFAULT_ICON } else { chosen });
+    let name = if chosen.is_empty() { DEFAULT_ICON } else { chosen };
+    let bytes = ICONS.iter().find(|(n, _)| *n == name).map_or(ICONS[4].1, |(_, b)| b);
+    if std::fs::read(icon_path()).ok().as_deref() != Some(bytes) {
+        let _ = set_icon(name);
     }
 }
 
