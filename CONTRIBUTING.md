@@ -2,13 +2,23 @@
 
 Rattleboard is beta software. Contributions are welcome in small, testable slices.
 
-## Development setup
+## Build from source
+
+You need x86-64 Linux with AVX2, GCC, [mise](https://mise.jdx.dev), about 10 GB of disk space, and GTK 4.12 or newer for the app.
 
 ```sh
-scripts/setup.sh
-scripts/fetch-compiler.sh
+scripts/setup.sh             # sources of Rattle and OpenBoard, into vendor/
+scripts/fetch-compiler.sh    # the Rattle compiler
 mise exec -- bazel build //cli:rattleboard
-bazel test //json:json_test //journal:journal_test //core:board_test //cli:rattleboard_test
+./bazel-bin/cli/rattleboard help
+```
+
+To install the app from the sources, put the `rattleboard` command in `~/.local/bin` first, then run `apps/gtk/install.sh`.
+
+## Tests
+
+```sh
+mise exec -- bazel test //json:json_test //journal:journal_test //core:board_test //cli:rattleboard_test
 cargo test --manifest-path apps/Cargo.toml --workspace
 ```
 
