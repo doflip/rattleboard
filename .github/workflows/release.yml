@@ -66,6 +66,8 @@ jobs:
         run: |
           export RATTLEBOARD_BIN="$PWD/rattleboard"
           mise exec -- cargo test --locked --manifest-path apps/Cargo.toml -p rattleboard-client -p openboard-core -p rattleboard-app
+          # What the app takes for its own version when it looks for a newer one.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then export RATTLEBOARD_RELEASE="${GITHUB_REF_NAME#v}"; fi
           mise exec -- cargo build --release --locked --manifest-path apps/Cargo.toml -p rattleboard-app
 
       - name: Pack

@@ -53,6 +53,7 @@ to `rattleboard serve`. Differences from the original:
   A title field that is open but unedited takes in an agent's rename.
 - The default logo's bars are turned a quarter anticlockwise, and the app replaces an outdated launcher icon when it starts.
 - A board that can't be opened gets a window with the reason and Retry, taken from OpenBoard's later `7edd3c4`.
+- Settings can check for a newer release and install it (`apps/gtk/src/update.rs`), only when asked. OpenBoard has none.
 - An info button by the app's name credits OpenBoard and opens it on GitHub.
 - Saving a field of a task keeps what an agent changed in its other fields meanwhile.
 - Git commits, which OpenBoard shows only on the Mac (`apps/gtk/src/commits.rs`). Project settings has the repository's

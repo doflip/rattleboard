@@ -15,6 +15,7 @@ mod panel;
 mod pickers;
 mod sidebar;
 mod ui;
+mod update;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -704,6 +705,7 @@ fn main() -> glib::ExitCode {
         // Safe here: the first thing the process does, before GTK or any thread starts.
         unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
     }
+    update::remember_program();
     assets::load_font();
     // Every window, dialogs too, carries the app id, so the desktop file and window rules match.
     glib::set_prgname(Some("io.github.doflip.Rattleboard"));
@@ -712,5 +714,7 @@ fn main() -> glib::ExitCode {
         Some(window) => window.present(),
         None => build(application),
     });
-    application.run_with_args::<&str>(&[])
+    let code = application.run_with_args::<&str>(&[]);
+    update::restart_if_wanted();
+    code
 }

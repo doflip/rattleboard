@@ -50,9 +50,10 @@ mise exec -- bazel build //claims //numbers //json //journal
 cargo test --manifest-path apps/Cargo.toml --workspace
 ```
 
-The [releases](https://github.com/doflip/rattleboard/releases) from the next beta on have the app and the command together,
+The [releases](https://github.com/doflip/rattleboard/releases) from `v0.0.1-beta.2` on have the app and the command together,
 for x86-64 Linux with GTK 4.12 and glibc 2.39 or later (Ubuntu 24.04 or newer). Unpack
 `rattleboard-<version>-linux-x86_64.tar.gz` and run its `./install.sh`, which installs both into `~/.local`.
+After that, Settings has a button that checks for a newer release and installs it.
 
 From the sources, with the `rattleboard` command already in `~/.local/bin`:
 
