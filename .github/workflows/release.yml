@@ -1,4 +1,4 @@
-# Builds the `rattleboard` command and the app, checks the package, and attaches both to a prerelease.
+# Builds the `rattleboard` command and the app, checks the package, and publishes both as the latest release.
 # Run by hand on a branch, it does all but publish: the package is then on the run's page.
 name: Beta release
 
@@ -86,11 +86,13 @@ jobs:
           name: rattleboard-trial
           path: dist/
 
-      - name: Publish prerelease
+      - name: Publish release
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
-          prerelease: true
+          # GitHub features only a full release on the repository page, so a beta is published as one.
+          prerelease: false
+          make_latest: true
           generate_release_notes: true
           files: |
             rattleboard
