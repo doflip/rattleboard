@@ -15,7 +15,15 @@ elif [ "$(git -C vendor/rattle rev-parse HEAD)" != "$RATTLE_COMMIT" ]; then
   echo "warning: vendor/rattle is not at $RATTLE_COMMIT (scripts/rattle.lock)" >&2
 fi
 [ "${1:-}" = --rattle-only ] && exit 0
-[ -d vendor/openboard ] || git clone --depth 1 https://github.com/igorsyrbu/openboard vendor/openboard
+. scripts/openboard.lock
+if [ ! -d vendor/openboard ]; then
+  git init -q vendor/openboard
+  git -C vendor/openboard remote add origin "$OPENBOARD_REPO"
+  git -C vendor/openboard fetch -q --depth 1 origin "$OPENBOARD_COMMIT"
+  git -C vendor/openboard checkout -q FETCH_HEAD
+elif [ "$(git -C vendor/openboard rev-parse HEAD)" != "$OPENBOARD_COMMIT" ]; then
+  echo "warning: vendor/openboard is not at $OPENBOARD_COMMIT (scripts/openboard.lock)" >&2
+fi
 mise install
 rustup target add x86_64-unknown-linux-musl --toolchain "$(sed -n 's/^channel = "\(.*\)"/\1/p' vendor/rattle/antt/rust-toolchain.toml)"
 echo "Ready. Run scripts/fetch-compiler.sh to download the compiler, or scripts/bootstrap.sh to build it (4-6 h, ~32 GiB RAM)."

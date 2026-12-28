@@ -1,0 +1,4 @@
+# The OpenBoard sources this port was made from: 4 commits after v0.2.0.
+# Read by scripts/setup.sh. Move it only when the changes since then are ported.
+OPENBOARD_REPO=https://github.com/igorsyrbu/openboard
+OPENBOARD_COMMIT=b682b3fb3e681a201c2d086066fd4e17daa4aa33
