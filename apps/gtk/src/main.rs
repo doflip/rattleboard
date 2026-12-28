@@ -462,6 +462,61 @@ fn load_settings(state: &mut State) {
     }
 }
 
+/// A desktop launch usually has no visible stderr. Keep the original store selected.
+fn startup_error(application: &gtk::Application, path: &str, error: &str) {
+    let window =
+        gtk::ApplicationWindow::builder().application(application).title("Rattleboard").default_width(480).build();
+    let body = ui::vbox(14);
+    body.set_margin_top(24);
+    body.set_margin_bottom(24);
+    body.set_margin_start(24);
+    body.set_margin_end(24);
+    let title = gtk::Label::builder().label("Can’t open your data").xalign(0.0).build();
+    title.add_css_class("title-2");
+    body.append(&title);
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(240)
+        .child(
+            &gtk::Label::builder()
+                .label(format!("{path}\n\n{error}"))
+                .xalign(0.0)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .selectable(true)
+                .build(),
+        )
+        .build();
+    body.append(&scroll);
+    let actions = ui::hbox(8);
+    actions.set_halign(gtk::Align::End);
+    let quit = gtk::Button::with_label("Quit");
+    let weak = window.downgrade();
+    quit.connect_clicked(move |_| {
+        if let Some(window) = weak.upgrade() {
+            window.close();
+        }
+    });
+    actions.append(&quit);
+    let retry = gtk::Button::with_label("Retry");
+    retry.add_css_class("suggested-action");
+    let weak = window.downgrade();
+    retry.connect_clicked(move |_| {
+        if let Some(window) = weak.upgrade()
+            && let Some(app) = window.application()
+        {
+            build(&app);
+            window.close();
+        }
+    });
+    actions.append(&retry);
+    body.append(&actions);
+    window.set_child(Some(&body));
+    retry.grab_focus();
+    window.present();
+}
+
 fn build(application: &gtk::Application) {
     let store_path = std::env::var("RATTLEBOARD_STORE")
         .ok()
@@ -471,7 +526,7 @@ fn build(application: &gtk::Application) {
         Ok(store) => store,
         Err(error) => {
             eprintln!("rattleboard-app: {store_path}: {error}");
-            application.quit();
+            startup_error(application, &store_path, &error.to_string());
             return;
         }
     };
