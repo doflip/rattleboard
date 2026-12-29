@@ -226,11 +226,7 @@ pub fn build(app: &A) {
 
     // The halo the last arrow click left, while it still plays: on the edge dot the window moved
     // toward, unless that dot is the open project's, which its icon or brightness already marks.
-    let halo = app
-        .halo
-        .get()
-        .filter(|h| h.last.elapsed() < Duration::from_millis(700))
-        .filter(|_| n > slots);
+    let halo = app.halo.get().filter(|h| h.last.elapsed() < Duration::from_millis(700)).filter(|_| n > slots);
     let halo_dir = halo.map(|h| h.dir);
     let halo_at = match halo_dir {
         Some(dir) if dir > 0 => {
@@ -252,9 +248,7 @@ pub fn build(app: &A) {
     bottom.append(&ui::spacer());
     if n > slots {
         let a = app.clone();
-        let prev = ui::button(&ui::icon("back"), "bare step", "Previous projects", move || {
-            a.page_projects(-1)
-        });
+        let prev = ui::button(&ui::icon("back"), "bare step", "Previous projects", move || a.page_projects(-1));
         if at == 0 {
             prev.set_sensitive(false);
         }
@@ -278,14 +272,14 @@ pub fn build(app: &A) {
         let tip = if index < 9 { format!("{} (Alt {})", project.name, index + 1) } else { project.name.clone() };
         let b = ui::button(&tile, "bare step", &tip, move || a.open_project(&pid));
         let (a, p, target) = (app.clone(), project.clone(), b.clone());
-        ui::on_right_click(&b, move |x, y| ui::context_menu(&target, x, y, dialogs::project_items(&a, &p)));
+        ui::on_right_click(&b, move |_, _| {
+            ui::menu_above(&target, dialogs::project_items(&a, &p, &target, gtk::PositionType::Top));
+        });
         bottom.append(&b);
     }
     if n > slots {
         let a = app.clone();
-        let next = ui::button(&ui::icon("chevron"), "bare step", "More projects", move || {
-            a.page_projects(1)
-        });
+        let next = ui::button(&ui::icon("chevron"), "bare step", "More projects", move || a.page_projects(1));
         if at + slots >= n {
             next.set_sensitive(false);
         }

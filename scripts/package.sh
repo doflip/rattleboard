@@ -19,6 +19,7 @@ install -m644 apps/gtk/icons/columns-dark.png "$work/$name/rattleboard.png"
 install -m644 LICENSE "$work/$name/LICENSE"
 install -m644 apps/gtk/LICENSE "$work/$name/OpenBoard-LICENSE.txt"
 install -m644 apps/gtk/fonts/Inter-LICENSE.txt "$work/$name/Inter-LICENSE.txt"
+install -m644 apps/gtk/UNICODE-LICENSE.txt "$work/$name/Unicode-LICENSE.txt"
 tar -C "$work" --owner=0 --group=0 --numeric-owner -czf "dist/$name.tar.gz" "$name"
 (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
 echo "dist/$name.tar.gz"

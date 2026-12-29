@@ -205,13 +205,12 @@ pub fn change_icon(app: &A, anchor: &impl IsA<gtk::Widget>, side: gtk::PositionT
     });
 }
 
-/// The theme editor beside the sidebar: the window shows every change, and closing it saves.
-pub fn edit_theme(app: &A, project: &Project) {
+/// The theme editor for a stored project: the window shows every change, and closing it saves.
+pub fn edit_theme(app: &A, anchor: &impl IsA<gtk::Widget>, side: gtk::PositionType, project: &Project) {
     let (a, b, pid) = (app.clone(), app.clone(), project.id.clone());
-    let anchor = if app.sidebar.is_visible() { &app.sidebar } else { &app.page };
     pickers::theme_editor(
         anchor,
-        gtk::PositionType::Right,
+        side,
         project.clone(),
         move |draft| {
             a.preview.replace(Some(draft.clone()));
@@ -376,16 +375,31 @@ pub fn edit_project(app: &A, project: Option<Project>) {
     window.present();
 }
 
-/// The one project menu, for the page header and a right-click on a project in the bottom bar.
-pub fn project_items(app: &A, project: &Project) -> Vec<Item> {
+/// The one project menu, for the page header and a right-click on a project in the bottom bar. Its
+/// panels open on that `side` of `button`, which shows the project there.
+pub fn project_items(app: &A, project: &Project, button: &gtk::Button, side: gtk::PositionType) -> Vec<Item> {
     let mut items = Vec::new();
-    let (a, p) = (app.clone(), project.clone());
+    let place = {
+        let (a, button) = (app.clone(), button.downgrade());
+        move || -> (gtk::Widget, gtk::PositionType) {
+            match button.upgrade() {
+                // A change to the board rebuilds the button, which leaves the old one nowhere.
+                Some(button) if button.root().is_some() => (button.upcast(), side),
+                _ if a.sidebar.is_visible() => (a.sidebar.clone().upcast(), gtk::PositionType::Right),
+                _ => (a.page.clone().upcast(), gtk::PositionType::Right),
+            }
+        }
+    };
+    let (a, p, at) = (app.clone(), project.clone(), place.clone());
     items.push(ui::item("Change Icon…", move || {
-        let anchor = if a.sidebar.is_visible() { &a.sidebar } else { &a.page };
-        change_icon(&a, anchor, gtk::PositionType::Right, &p);
+        let (anchor, side) = at();
+        change_icon(&a, &anchor, side, &p);
     }));
     let (a, p) = (app.clone(), project.clone());
-    items.push(ui::item("Edit Theme…", move || edit_theme(&a, &p)));
+    items.push(ui::item("Edit Theme…", move || {
+        let (anchor, side) = place();
+        edit_theme(&a, &anchor, side, &p);
+    }));
     let (a, p) = (app.clone(), project.clone());
     items.push(ui::item("Project Settings…", move || edit_project(&a, Some(p.clone()))));
     let (at, count) = {

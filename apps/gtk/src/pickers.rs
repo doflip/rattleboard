@@ -6,7 +6,7 @@ use std::f64::consts::PI;
 use std::rc::Rc;
 
 use gtk::prelude::*;
-use gtk::{cairo, gdk, gio, glib};
+use gtk::{cairo, gdk, glib};
 use gtk4 as gtk;
 use openboard_core::{Project, ThemeMode};
 
@@ -26,6 +26,60 @@ fn popover(anchor: &impl IsA<gtk::Widget>, side: gtk::PositionType, child: &impl
         pop.set_parent(&content);
         let (x, y, w, h) = (bounds.x() as i32, bounds.y() as i32, bounds.width() as i32, bounds.height() as i32);
         pop.set_pointing_to(Some(&gdk::Rectangle::new(x, y, w.max(1), h.max(1))));
+        if side == gtk::PositionType::Top {
+            // Centered over a project's dot, a panel would hang out of the window's left edge.
+            // The panel itself measures nothing until it shows; its frame adds 9 px a side.
+            let half = child.measure(gtk::Orientation::Horizontal, -1).1 / 2 + 9;
+            pop.set_offset((half + 8 - (x + w / 2)).max(0), 0);
+        }
+    }
+    // A popover that closes itself on a click outside grabs the keyboard to do so, and some Wayland
+    // desktops hide it while another window has the focus: the keys went on to a panel nobody
+    // could see. So this one takes no grab, and closes here instead: on a click elsewhere in its
+    // window, or once the window loses the focus. Escape closes it either way.
+    pop.set_autohide(false);
+    // Without a grab GTK leaves the focus where it was, and Escape would never reach the panel.
+    pop.connect_map(|pop| {
+        let pop = pop.clone();
+        glib::idle_add_local_once(move || {
+            pop.child_focus(gtk::DirectionType::TabForward);
+        });
+    });
+    if let Some(window) = anchor.root().and_downcast::<gtk::Window>() {
+        let click = gtk::GestureClick::new();
+        click.set_button(0);
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = pop.downgrade();
+        click.connect_pressed(move |click, _, _, _| {
+            let on_window = click.widget().and_downcast::<gtk::Window>().and_then(|window| window.surface());
+            // A click in the panel comes through here too, from the panel's own surface.
+            if on_window.is_some()
+                && click.current_event().and_then(|event| event.surface()) == on_window
+                && let Some(pop) = weak.upgrade()
+            {
+                // The click only closes the panel, as it did with a grab.
+                click.set_state(gtk::EventSequenceState::Claimed);
+                pop.popdown();
+            }
+        });
+        window.add_controller(click.clone());
+        let weak = pop.downgrade();
+        let focus = window.connect_is_active_notify(move |window| {
+            if !window.is_active()
+                && let Some(pop) = weak.upgrade()
+            {
+                pop.popdown();
+            }
+        });
+        let (window, focus) = (window.downgrade(), Cell::new(Some(focus)));
+        pop.connect_closed(move |_| {
+            if let Some(window) = window.upgrade()
+                && let Some(focus) = focus.take()
+            {
+                window.disconnect(focus);
+                window.remove_controller(&click);
+            }
+        });
     }
     pop.connect_closed(|pop| {
         let pop = pop.clone();
@@ -47,44 +101,37 @@ struct Emoji {
     category: usize,
 }
 
-/// The category bar, in the Mac app's order: name, icon, and the groups of GTK's emoji data in it.
-const CATEGORIES: [(&str, &str, &[u32]); 8] = [
-    ("Smileys & People", "face.smiling", &[0, 1]),
-    ("Animals & Nature", "sun.max.fill", &[3]),
-    ("Food & Drink", "cup.and.saucer.fill", &[4]),
-    ("Activity", "medal", &[6]),
-    ("Travel & Places", "car.fill", &[5]),
-    ("Objects", "gift.fill", &[7]),
-    ("Symbols", "heart.fill", &[8]),
-    ("Flags", "flag.fill", &[9]),
+/// The category bar, in the Mac app's order: name and icon. The sections of `emoji.txt`, in any
+/// order, name these categories.
+const CATEGORIES: [(&str, &str); 8] = [
+    ("Smileys & People", "face.smiling"),
+    ("Animals & Nature", "sun.max.fill"),
+    ("Food & Drink", "cup.and.saucer.fill"),
+    ("Activity", "medal"),
+    ("Travel & Places", "car.fill"),
+    ("Objects", "gift.fill"),
+    ("Symbols", "heart.fill"),
+    ("Flags", "flag.fill"),
 ];
 
-/// Every emoji, category after category, from the data GTK carries for its own emoji chooser: no
-/// table of ours to keep up with Unicode. Empty if a later GTK changes the data's shape.
+/// Every emoji the picker offers, category after category, from our own table: `emoji.txt`,
+/// generated from Unicode's emoji-test file and CLDR's English annotations (© Unicode, Inc.,
+/// `UNICODE-LICENSE.txt`), because GTK dropped its own table in 4.24 and left the picker
+/// empty. A line is an emoji and the lowercased words that find it — its CLDR name and keywords,
+/// skin and hair variants left out; a "# Name" line starts a category.
 fn emoji_catalog() -> Vec<Emoji> {
-    let Ok(bytes) = gio::resources_lookup_data("/org/gtk/libgtk/emoji/en.data", gio::ResourceLookupFlags::NONE) else {
-        return Vec::new();
-    };
-    let Ok(shape) = glib::VariantType::new("a(aussasu)") else { return Vec::new() };
-    let data = glib::Variant::from_bytes_with_type(&bytes, &shape);
-    if !data.is_normal_form() {
-        return Vec::new();
+    let mut all: Vec<Emoji> = Vec::new();
+    let mut category = usize::MAX;
+    for line in include_str!("../emoji.txt").lines() {
+        if let Some(name) = line.strip_prefix("# ") {
+            category = CATEGORIES.iter().position(|(title, _)| *title == name).unwrap_or(usize::MAX);
+        } else if category != usize::MAX
+            && let Some((emoji, words)) = line.split_once(' ')
+            && !emoji.is_empty()
+        {
+            all.push(Emoji { text: emoji.into(), words: words.to_lowercase(), category });
+        }
     }
-    let mut all: Vec<Emoji> = data
-        .iter()
-        .filter_map(|entry| {
-            let codes: Vec<u32> = entry.child_value(0).get()?;
-            let name: String = entry.child_value(1).get()?;
-            let keywords: Vec<String> = entry.child_value(3).get()?;
-            let group: u32 = entry.child_value(4).get()?;
-            let category = CATEGORIES.iter().position(|(_, _, groups)| groups.contains(&group))?;
-            // A zero marks where a skin tone would go; without it the emoji is the plain one.
-            let text: String =
-                codes.iter().filter(|code| **code != 0).filter_map(|code| char::from_u32(*code)).collect();
-            Some(Emoji { text, words: format!("{name} {}", keywords.join(" ")).to_lowercase(), category })
-        })
-        .collect();
-    all.sort_by_key(|emoji| emoji.category);
     all
 }
 
@@ -151,11 +198,9 @@ pub fn icon_picker(anchor: &impl IsA<gtk::Widget>, side: gtk::PositionType, icon
 
     let emoji = emoji_catalog();
     let (emoji_view, show_emoji) = grid(
-        |text| {
-            let label = gtk::Label::new(Some(text));
-            label.add_css_class("ob-emoji");
-            label.upcast()
-        },
+        // The same ink-centered picture the bar and panels use, so the emoji sits square in the
+        // cell instead of hanging under its line box and clipping at the row's bottom.
+        |text| ui::project_icon(text, 26),
         current.clone(),
         pick.clone(),
     );
@@ -163,7 +208,7 @@ pub fn icon_picker(anchor: &impl IsA<gtk::Widget>, side: gtk::PositionType, icon
     let texts: Vec<&str> = all.iter().map(|e| e.text.as_str()).collect();
     show_emoji(&texts);
     let (symbol_view, show_symbols) =
-        grid(|name| ui::glyph(Glyph::Symbol(ui::symbol(name)), 20).upcast(), current.clone(), pick.clone());
+        grid(|name| ui::glyph(Glyph::Symbol(ui::symbol(name)), 26).upcast(), current.clone(), pick.clone());
     let names: Vec<&str> = icons::SYMBOLS[..icons::PICKER].iter().map(|(name, _)| *name).collect();
     show_symbols(&names);
 
@@ -186,9 +231,9 @@ pub fn icon_picker(anchor: &impl IsA<gtk::Widget>, side: gtk::PositionType, icon
     });
     let categories = ui::hbox(0);
     categories.set_homogeneous(true);
-    for (index, (name, symbol, _)) in CATEGORIES.iter().enumerate() {
+    for (index, (name, symbol)) in CATEGORIES.iter().enumerate() {
         let (catalog, search, scroll) = (all.clone(), search.clone(), emoji_scroll.clone());
-        let jump = ui::button(&ui::glyph(Glyph::Symbol(ui::symbol(symbol)), 16), "bare dim", name, move || {
+        let jump = ui::button(&ui::glyph(Glyph::Symbol(ui::symbol(symbol)), 22), "bare dim", name, move || {
             search.set_text("");
             let first = catalog.iter().position(|e| e.category == index).unwrap_or(0);
             let (row, rows) = ((first / 8) as f64, catalog.len().div_ceil(8).max(1) as f64);
@@ -693,6 +738,19 @@ pub fn theme_editor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_emoji_table_fills_every_category_and_the_search_finds_words() {
+        let all = emoji_catalog();
+        assert!(all.len() > 1500, "the table parsed to {}", all.len());
+        let mut categories = [0; CATEGORIES.len()];
+        for emoji in &all {
+            assert!(!emoji.text.is_empty() && !emoji.words.is_empty(), "{:?}", emoji.text);
+            categories[emoji.category] += 1;
+        }
+        assert!(categories.iter().all(|count| *count > 50), "{categories:?}");
+        assert!(all.iter().any(|e| e.text == "🚀" && e.words.contains("rocket")));
+    }
 
     fn hexes(handles: &[Hsb]) -> Vec<String> {
         handles.iter().map(|handle| handle.rgb().css()).collect()

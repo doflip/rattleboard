@@ -89,7 +89,8 @@ fn shell(
     head.append(&ui::icon(icon));
     head.append(&ui::lbl(title, "dim"));
     head.append(&ui::spacer());
-    head.append(&ui::menu_button(&ui::icon("dots"), "Project", dialogs::project_items(app, project)));
+    let items = dialogs::project_items(app, project, &tile, gtk::PositionType::Bottom);
+    head.append(&ui::menu_button(&ui::icon("dots"), "Project", items));
     page.append(&head);
     if let Some(toolbar) = toolbar {
         page.append(&toolbar);

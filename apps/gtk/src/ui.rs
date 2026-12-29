@@ -404,9 +404,20 @@ pub fn menu_button(child: &impl IsA<gtk::Widget>, tip: &str, items: Vec<Item>) -
 /// A menu at the pointer, for right-clicks. It is built when asked for and dropped when it closes.
 pub fn context_menu(parent: &impl IsA<gtk::Widget>, x: f64, y: f64, items: Vec<Item>) {
     let pop = menu(items);
+    pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    open_menu(parent, pop);
+}
+
+/// A right-click menu over a widget rather than at the pointer, so the widget stays in view.
+pub fn menu_above(parent: &impl IsA<gtk::Widget>, items: Vec<Item>) {
+    let pop = menu(items);
+    pop.set_position(gtk::PositionType::Top);
+    open_menu(parent, pop);
+}
+
+fn open_menu(parent: &impl IsA<gtk::Widget>, pop: gtk::Popover) {
     pop.set_parent(parent);
     pop.set_has_arrow(false);
-    pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
     pop.connect_closed(|pop| {
         let pop = pop.clone();
         glib::idle_add_local_once(move || pop.unparent());
@@ -479,11 +490,31 @@ pub fn project_icon(icon: &str, size: i32) -> gtk::Widget {
     if !is_emoji(icon) {
         return glyph(Glyph::Symbol(symbol(icon)), size).upcast();
     }
-    let emoji = gtk::Label::new(None);
-    emoji.set_markup(&format!("<span size=\"{}\">{}</span>", size * 1024 * 60 / 100, glib::markup_escape_text(icon)));
-    emoji.set_size_request(size, size);
-    emoji.set_valign(gtk::Align::Center);
-    emoji.upcast()
+    // An emoji comes from a bitmap font whose ink runs taller than its box and hangs under its
+    // baseline, so a plain label sits low and clips at the bottom of a tight row. Drawing it
+    // as a picture of its own lets the ink be measured and centered exactly, like the drawn
+    // symbols are.
+    let area = gtk::DrawingArea::new();
+    area.set_content_width(size);
+    area.set_content_height(size);
+    area.set_valign(gtk::Align::Center);
+    let text = glib::markup_escape_text(icon).to_string();
+    area.set_draw_func(move |area, cr, w, h| {
+        let layout = area.create_pango_layout(Some(&text));
+        layout.set_markup(&format!("<span size=\"{}\">{}</span>", size * 1024 * 60 / 100, text));
+        let (ink, _) = layout.pixel_extents();
+        if ink.width() <= 0 || ink.height() <= 0 {
+            return;
+        }
+        let fg = area.color();
+        cr.set_source_rgba(fg.red() as f64, fg.green() as f64, fg.blue() as f64, fg.alpha() as f64);
+        let x = (w - ink.width()) as f64 / 2.0 - ink.x() as f64;
+        let y = (h - ink.height()) as f64 / 2.0 - ink.y() as f64;
+        cr.translate(x, y);
+        pangocairo::functions::show_layout(cr, &layout);
+        cr.translate(-x, -y);
+    });
+    area.upcast()
 }
 
 // ---- drawn icons ----
@@ -510,9 +541,13 @@ pub fn glyph(g: Glyph, size: i32) -> gtk::DrawingArea {
     area.set_content_width(size);
     area.set_content_height(size);
     area.set_valign(gtk::Align::Center);
-    area.set_draw_func(move |area, cr, w, _| {
+    area.set_draw_func(move |area, cr, w, h| {
         let fg = area.color();
-        cr.scale(w as f64 / 16.0, w as f64 / 16.0);
+        // A cell or a button may make the area wider than the icon: it stays whole, in the middle.
+        let (w, h) = (w as f64, h as f64);
+        let side = w.min(h);
+        cr.translate((w - side) / 2.0, (h - side) / 2.0);
+        cr.scale(side / 16.0, side / 16.0);
         cr.set_line_width(1.3);
         cr.set_line_cap(cairo::LineCap::Round);
         cr.set_line_join(cairo::LineJoin::Round);
