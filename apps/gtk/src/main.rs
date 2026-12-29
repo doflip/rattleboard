@@ -114,6 +114,18 @@ impl State {
     }
 }
 
+/// A paging arrow's halo, playing on the bottom bar's dot row.
+#[derive(Clone, Copy)]
+pub struct Halo {
+    /// The arrow clicked, and the edge dot it moves the window toward.
+    pub dir: i64,
+    /// The burst's first click: the halo grows from it once, and stays up while the clicks keep
+    /// coming, however fast or slow they come.
+    pub started: std::time::Instant,
+    /// The burst's last click, so far: once the clicks stop, the halo fades out from here.
+    pub last: std::time::Instant,
+}
+
 pub struct App {
     pub store: Arc<ProjectStore>,
     pub store_path: String,
@@ -129,6 +141,17 @@ pub struct App {
     /// A project as the theme editor has it now, shown in place of the stored one until it closes.
     /// A project that isn't created yet has no id.
     pub preview: RefCell<Option<Project>>,
+    /// The first project the bottom bar's dot row shows. The row keeps the sidebar's fixed width,
+    /// so when the projects don't all fit, its arrows move this window along them.
+    pub project_at: Cell<usize>,
+    /// The project the dot row was last built around. When the open project changes, the window
+    /// follows it; while it stays, the arrows alone move the window.
+    pub project_pid: RefCell<String>,
+    /// The paging arrow's halo, playing on the edge dot the window last moved toward: it grows
+    /// once per burst of clicks, stays up while they keep coming, and fades out after they stop.
+    pub halo: Cell<Option<Halo>>,
+    /// Bumped by each arrow click, so the halo of the click before stops playing.
+    pub halo_gen: Cell<u64>,
     css: gtk::CssProvider,
     last_css: RefCell<String>,
     pending: Cell<bool>,
@@ -368,6 +391,30 @@ impl App {
         }
     }
 
+    /// Steps the window of project dots along the bottom bar, for its paging arrows: one click,
+    /// one project. The window follows the open project when that changes, so this alone never
+    /// opens another one; `sidebar::build` clamps the window to what fits. A click that moves
+    /// the window leaves a halo on the edge dot it moved toward.
+    pub fn page_projects(self: &Rc<Self>, step: i64) {
+        let last = self.st.borrow().projects.len().saturating_sub(1) as i64;
+        let at = (self.project_at.get() as i64 + step).clamp(0, last);
+        if at != self.project_at.get() as i64 {
+            let now = std::time::Instant::now();
+            // A click while the halo is still playing continues its burst: no fresh growth, only
+            // the receding starts over. A click after it played out starts a new one.
+            let halo = match self.halo.get() {
+                Some(h) if h.last.elapsed() < std::time::Duration::from_millis(700) => {
+                    Halo { dir: step, started: h.started, last: now }
+                }
+                _ => Halo { dir: step, started: now, last: now },
+            };
+            self.halo.set(Some(halo));
+            self.halo_gen.set(self.halo_gen.get() + 1);
+        }
+        self.project_at.set(at as usize);
+        self.refresh();
+    }
+
     pub fn toggle_sidebar(self: &Rc<Self>) {
         {
             let mut s = self.st.borrow_mut();
@@ -584,6 +631,10 @@ fn build(application: &gtk::Application) {
         scroll: RefCell::default(),
         panel_key: RefCell::default(),
         preview: RefCell::default(),
+        project_at: Cell::default(),
+        project_pid: RefCell::default(),
+        halo: Cell::default(),
+        halo_gen: Cell::default(),
         css,
         last_css: RefCell::default(),
         pending: Cell::new(false),
